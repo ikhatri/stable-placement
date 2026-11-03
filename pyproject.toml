@@ -1,0 +1,42 @@
+[project]
+name = "stable-placement"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Ishan Khatri", email = "ishan@khatri.io" }
+]
+requires-python = ">=3.11"
+
+dependencies = [
+  "dltype>=0.17.0",
+  "matplotlib>=3.11.2",
+  "mujoco>=3.17.0",
+  "robomimic>=0.3.0",
+  "robosuite>=1.5.2",
+  "tensorboard>=2.21.0",
+  "torch>=2.11.0",
+  "torch-tb-profiler>=0.4.3",
+  "torchvision>=0.26.0",
+  "ultraplot>=2.7.3",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+torchvision = [
+  { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "ruff>=0.17.3",
+]
+

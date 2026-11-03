@@ -1,0 +1,3 @@
+[submodule "resting-rigid-bodies"]
+	path = resting-rigid-bodies
+	url = git@github.com:hbaktash/resting-rigid-bodies.git

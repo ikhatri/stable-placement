@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+
+mcp add ultraplot --command uvx --args "--from" --args "ultraplot[mcp]" --args ultraplot-mcp
