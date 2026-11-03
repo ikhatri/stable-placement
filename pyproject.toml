@@ -19,7 +19,13 @@ dependencies = [
   "torch-tb-profiler>=0.4.3",
   "torchvision>=0.26.0",
   "ultraplot>=2.7.3",
+  "resting-rigid-bodies-python",
 ]
+
+[tool.uv]
+# The repository root is an application, not a distribution; only the bindings under
+# bindings/ are compiled and installed.
+package = false
 
 [[tool.uv.index]]
 name = "pytorch-cu130"
@@ -33,10 +39,16 @@ torch = [
 torchvision = [
   { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
+resting-rigid-bodies-python = { path = "bindings/resting-rigid-bodies-python" }
 
 [dependency-groups]
 dev = [
     "pre-commit>=4.7.0",
+    "pytest>=8.3",
+    "pytest-xdist>=3.6",
     "ruff>=0.17.3",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["bindings/resting-rigid-bodies-python/tests"]
 

@@ -1,0 +1,49 @@
+From 8059d454e0da928618ed2085c752f2f782d84b53 Mon Sep 17 00:00:00 2001
+From: Ishan Khatri <ishan@khatri.io>
+Date: Tue, 3 Nov 2026 17:43:19 -0500
+Subject: [PATCH] fix memory leak in convex hull
+
+---
+ src/convex_hull.cpp | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/src/convex_hull.cpp b/src/convex_hull.cpp
+index 58b1271e..53a8f5a8 100644
+--- a/src/convex_hull.cpp
++++ b/src/convex_hull.cpp
+@@ -33,16 +33,16 @@ get_convex_hull(std::vector<Vector3> point_set){
+     const size_t dim = 3;
+     char flags[64];
+     // sprintf(flags, "qhull Qt");
+-    std::vector<double> pset_flat_vec(num_points*dim);
++    // Qhull may reorder the buffer it is handed, so it gets a private copy. This was a
++    // bare new coordT[] that no one ever freed: num_points * dim * 8 bytes per hull.
++    std::vector<coordT> data(num_points * dim);
+     for (size_t i = 0; i < num_points ; i++){
+         Vector3 p = point_set[i];
+-        pset_flat_vec[3*i] = p.x;
+-        pset_flat_vec[3*i + 1] = p.y;
+-        pset_flat_vec[3*i + 2] = p.z;
++        data[3*i] = p.x;
++        data[3*i + 1] = p.y;
++        data[3*i + 2] = p.z;
+     }
+-    coordT* data = new coordT[num_points * dim];
+-    std::copy(pset_flat_vec.begin(), pset_flat_vec.end(), data);
+-    Qhull qhull("n", 3, num_points, data, "Qt"); // was using QJ Q3 for IPC comp and // Qt Q3 // then Qt for final paper ; Tv for debug?
++    Qhull qhull("n", 3, num_points, data.data(), "Qt"); // was using QJ Q3 for IPC comp and // Qt Q3 // then Qt for final paper ; Tv for debug?
+     
+     // make data structures
+     size_t my_count = 0, max_ind = 0;
+@@ -95,7 +95,7 @@ get_convex_hull(std::vector<Vector3> point_set){
+     // build and return mesh
+     std::unique_ptr<ManifoldSurfaceMesh> mesh;
+     std::unique_ptr<VertexPositionGeometry> geometry;
+-    SurfaceMesh* surf_mesh = new SurfaceMesh(hull_faces);
++    std::unique_ptr<SurfaceMesh> surf_mesh = std::make_unique<SurfaceMesh>(hull_faces);
+     surf_mesh->greedilyOrientFaces();
+ 
+     // make sure of outward orientation; can't just make qhull do it ??!
+-- 
+2.43.0
+

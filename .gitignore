@@ -6,5 +6,10 @@ dist/
 wheels/
 *.egg-info
 
+# Built C++ extension modules
+*.so
+*.pyd
+*.dylib
+
 # Virtual environments
 .venv
