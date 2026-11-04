@@ -2016,17 +2016,6 @@ wheels = [
 ]
 
 [[package]]
-name = "resting-rigid-bodies-python"
-version = "0.1.0"
-source = { directory = "bindings/resting-rigid-bodies-python" }
-dependencies = [
-    { name = "numpy" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "numpy", specifier = ">=1.26" }]
-
-[[package]]
 name = "resting-rigid-bodies-torch"
 version = "0.1.0"
 source = { directory = "bindings/resting-rigid-bodies-torch" }
@@ -2212,7 +2201,6 @@ dependencies = [
     { name = "dltype" },
     { name = "matplotlib" },
     { name = "mujoco" },
-    { name = "resting-rigid-bodies-python" },
     { name = "resting-rigid-bodies-torch" },
     { name = "robomimic" },
     { name = "robosuite" },
@@ -2238,7 +2226,6 @@ requires-dist = [
     { name = "dltype", specifier = ">=0.17.0" },
     { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "mujoco", specifier = ">=3.17.0" },
-    { name = "resting-rigid-bodies-python", directory = "bindings/resting-rigid-bodies-python" },
     { name = "resting-rigid-bodies-torch", directory = "bindings/resting-rigid-bodies-torch" },
     { name = "robomimic", specifier = ">=0.3.0" },
     { name = "robosuite", specifier = ">=1.5.2" },

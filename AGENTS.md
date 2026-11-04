@@ -25,40 +25,8 @@ uv run script.py # runs the python file
 uv run pytest
 
 # Force a rebuild of the C++ extension after editing cxx/ or the submodule
-uv sync --reinstall-package resting-rigid-bodies-python
+uv sync --reinstall-package resting-rigid-bodies-torch
 ```
-
-## C++ Bindings
-
-Stable-face probabilities come from the `./resting-rigid-bodies` submodule, wrapped by the
-`resting_rigid_bodies` package in `bindings/resting-rigid-bodies-python` (pybind11 +
-scikit-build-core). The submodule is consumed read-only through `add_subdirectory()`, so
-prefer extending `bindings/resting-rigid-bodies-python/cxx/` over editing the submodule,
-whose diff would have to be maintained against upstream.
-
-```python
-from resting_rigid_bodies import StabilityModel
-
-model = StabilityModel("object.obj", down=(0.0, 0.0, -1.0))
-placements = model.stable_placements()  # probability, face_normal, transformation_matrix
-```
-
-Keep two behaviours in mind:
-
-* Constructing a `StabilityModel` runs the convex hull, the solver precomputes and the
-  Gauss-map boundary walk. Build one per object and reuse it rather than rebuilding on
-  every policy step.
-* By default the mesh is centred and rescaled before solving, so `transformation_matrix`
-  seats the *normalised* mesh. Use `preprocess=False` with an explicit `com` to stay in
-  the original frame.
-
-The submodule is pinned to a fork whose `get_convex_hull` frees the two buffers upstream
-leaks. Nothing to apply by hand; if a stale checkout makes the bindings fail to configure,
-see `patches/resting-rigid-bodies-convex-hull-leak.md`.
-
-The bindings build the library headless: Polyscope, Bullet, inverse design and concave
-dice are all forced `OFF` in `bindings/resting-rigid-bodies-python/CMakeLists.txt`. Inverse
-design is what pulls in Stan and TBB, so turning it off is what keeps the build quick.
 
 ## Code Patterns and Conventions
 

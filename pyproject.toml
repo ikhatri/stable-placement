@@ -1,7 +1,7 @@
 [project]
 name = "stable-placement"
 version = "0.1.0"
-description = "Add your description here"
+description = "Learn robot policies that can place objects in a stable orientation."
 readme = "README.md"
 authors = [
     { name = "Ishan Khatri", email = "ishan@khatri.io" }
@@ -19,7 +19,6 @@ dependencies = [
   "torch-tb-profiler>=0.4.3",
   "torchvision>=0.26.0",
   "ultraplot>=2.7.3",
-  "resting-rigid-bodies-python",
   "resting-rigid-bodies-torch",
 ]
 
@@ -40,7 +39,6 @@ torch = [
 torchvision = [
   { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
-resting-rigid-bodies-python = { path = "bindings/resting-rigid-bodies-python" }
 resting-rigid-bodies-torch = { path = "bindings/resting-rigid-bodies-torch" }
 
 [dependency-groups]
@@ -53,7 +51,6 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = [
-    "bindings/resting-rigid-bodies-python/tests",
     "bindings/resting-rigid-bodies-torch/tests",
 ]
 
