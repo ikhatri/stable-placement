@@ -20,6 +20,7 @@ dependencies = [
   "torchvision>=0.26.0",
   "ultraplot>=2.7.3",
   "resting-rigid-bodies-python",
+  "resting-rigid-bodies-torch",
 ]
 
 [tool.uv]
@@ -40,6 +41,7 @@ torchvision = [
   { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 resting-rigid-bodies-python = { path = "bindings/resting-rigid-bodies-python" }
+resting-rigid-bodies-torch = { path = "bindings/resting-rigid-bodies-torch" }
 
 [dependency-groups]
 dev = [
@@ -50,5 +52,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["bindings/resting-rigid-bodies-python/tests"]
+testpaths = [
+    "bindings/resting-rigid-bodies-python/tests",
+    "bindings/resting-rigid-bodies-torch/tests",
+]
 
