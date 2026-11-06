@@ -20,6 +20,7 @@ dependencies = [
   "torchvision>=0.26.0",
   "ultraplot>=2.7.3",
   "resting-rigid-bodies-torch",
+  "viser>=1.1.1",
 ]
 
 [tool.uv]

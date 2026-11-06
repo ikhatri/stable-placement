@@ -20,3 +20,15 @@ Requirements beyond `uv`:
 * Network access on the first build. Vendored dependencies are fetched by [CPM](https://github.com/cpm-cmake/CPM.cmake) at configure time.
 
 Set `CPM_SOURCE_CACHE` (e.g. `export CPM_SOURCE_CACHE=~/.cache/CPM`) to keep those checkouts between rebuilds; a default location is used if you leave it unset.
+
+## Exploring the stability score
+
+`scripts/stability_gui.py` opens an interactive [viser](https://viser.studio) session (default `http://localhost:8080`) that drops a mesh into the middle of the scene and shows the differentiable score `S(R) = log sum_k p_k exp(beta * n . n_k)` live, along with the analytical gradient the diffusion policy would be guided by:
+
+```bash
+uv run scripts/stability_gui.py                       # the kitten example mesh
+uv run scripts/stability_gui.py --beta 25 --lr 0.05   # sharper mixture, bigger steps
+uv run scripts/stability_gui.py --mesh path/to.obj --up z --seed 7
+```
+
+The score landscape is painted on a sphere rigidly attached to the object, so world gravity always pierces it at the same point: the marker sitting there is the current pose, and the red arrow is the ascent direction `dS/dn` (recovered from the pose gradient, which is a `4x4` with only the rotation block non-zero). Drag the gizmo to feel the landscape, slide `beta` to watch the basins sharpen or wash out, and hit *auto-ascent* to watch the object rotate into the stable face its responsibilities favour.
