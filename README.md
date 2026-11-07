@@ -32,3 +32,7 @@ uv run scripts/stability_gui.py --mesh path/to.obj --up z --seed 7
 ```
 
 The score landscape is painted on a sphere rigidly attached to the object, so world gravity always pierces it at the same point: the marker sitting there is the current pose, and the red arrow is the ascent direction `dS/dn` (recovered from the pose gradient, which is a `4x4` with only the rotation block non-zero). Drag the gizmo to feel the landscape, slide `beta` to watch the basins sharpen or wash out, and hit *auto-ascent* to watch the object rotate into the stable face its responsibilities favour.
+
+## Running the simulator
+
+`simulator/simulator.py` opens a robosuite scene with a Panda arm and a custom mesh object on a table; drop a `.obj`/`.stl` into `simulator/meshes/` and set `MESH_FILE` and `MESH_SCALE` at the top of the file to swap in your own object. Run it with `uv run mjpython simulator/simulator.py` (`mjpython` is required for the MuJoCo viewer on macOS; use `uv run python` on Linux).

@@ -13,3 +13,6 @@ wheels/
 
 # Virtual environments
 .venv
+
+# editor settings
+.vscode/
