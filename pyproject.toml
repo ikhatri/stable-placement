@@ -6,14 +6,17 @@ readme = "README.md"
 authors = [
     { name = "Ishan Khatri", email = "ishan@khatri.io" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 
 dependencies = [
   "dltype>=0.17.0",
+  "imageio[ffmpeg]>=2.34",
+  # pi0.5 policy + LIBERO simulator. Pinned to a commit because the pi05/LIBERO code moves fast.
+  "lerobot[pi,libero] @ git+https://github.com/huggingface/lerobot.git@fe1c54594f6ba275fccf210b9f7b11f0e2324b89",
   "matplotlib>=3.11.2",
   "mujoco==3.3.0",
-  "robomimic>=0.3.0",
-  "robosuite>=1.5.2",
+  # LIBERO (hf-libero) is built on robosuite 1.4.0; robomimic==0.2.0 comes in through it.
+  "robosuite==1.4.0",
   "tensorboard>=2.21.0",
   "torch>=2.11.0",
   "torch-tb-profiler>=0.4.3",
@@ -21,6 +24,7 @@ dependencies = [
   "ultraplot>=2.7.3",
   "resting-rigid-bodies-torch",
   "viser>=1.1.1",
+  "pyyaml>=6.0.3",
 ]
 
 [tool.uv]
