@@ -143,8 +143,25 @@ MUJOCO_GL=egl uv run python simulator/libero_simulator.py --place-task popcorn_l
 uv run python -c "from libero.libero.envs.objects import get_object_dict; print(sorted(get_object_dict()))"
 ```
 
+To use your own mesh, replace `category` with `mesh`, a file in `simulator/meshes/`:
+
+```yaml
+icosahedron:
+  mesh: icosahedron.obj          # instead of category
+  mesh_size: 0.06                # optional: largest dimension in metres (default 0.06)
+  initial_pose: upright          # upright = +z up, as the mesh is authored
+  require_upright: false
+  language: put the icosahedron on the stove
+```
+
+```bash
+MUJOCO_GL=egl uv run python simulator/libero_simulator.py --place-task icosahedron --n-episodes 5
+```
+
+A task needs exactly one of `category` and `mesh`.
+
 - **Scene:** every place task uses one scene, [`simulator/libero_bddl/place_on_stove.bddl`](simulator/libero_bddl/place_on_stove.bddl). That's the `living_room_table` from libero_10 with a `flat_stove`, whose plate is 19 × 19 cm. Edit the regions in that file to move the stove or the object's start area.
-- **Upright reference:** "upright" is the pose LIBERO places the object in at reset. A lying object starts rotated 90° from it.
+- **Upright reference:** "upright" is the pose LIBERO places the object in at reset (for a mesh: as authored, +z up). A lying object starts rotated 90° from it.
 - **Success:** all of these must hold for 10 consecutive steps (0.5 s):
   - the object touches the stove's plate (not just its knob), doesn't touch the table, and its centre is over the plate
   - the gripper doesn't touch it
@@ -156,7 +173,6 @@ uv run python -c "from libero.libero.envs.objects import get_object_dict; print(
 - **Limits:**
   - Not every LIBERO category works: `cherries`, `corn` and `mayo` have no meshes in the downloaded assets.
   - Round objects (bowls, cans) started `lying` roll; check the first frames of the video.
-  - Place tasks take LIBERO objects only. Meshes from `simulator/meshes/` are used through `--mesh` (above).
 
 #### Where things are
 

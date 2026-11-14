@@ -186,6 +186,10 @@ class CustomLiberoEnv(LiberoEnv):
       90 degrees about world x and lowered onto the table), and
     * reports ``info["is_success"]`` only once the object is *placed* (see :class:`PlaceCriteria`),
       keeping LIBERO's own goal check in ``info["bddl_success"]``.
+
+    With ``multiccd=True`` (used for meshes from ``simulator/meshes/``), MuJoCo's multi-point
+    convex collision is enabled: by default a mesh gets one contact point per touching pair, so a
+    polyhedron resting on a face wobbles forever and never counts as at rest.
     """
 
     def __init__(
@@ -196,6 +200,7 @@ class CustomLiberoEnv(LiberoEnv):
         place_object: str | None = None,
         initial_pose: str = "upright",
         place_criteria: PlaceCriteria | None = None,
+        multiccd: bool = False,
         **kwargs: Any,
     ):
         super().__init__(**kwargs)
@@ -207,11 +212,13 @@ class CustomLiberoEnv(LiberoEnv):
             raise ValueError(
                 f"initial_pose must be 'upright' or 'lying', got {initial_pose!r}"
             )
-        if place_object is not None and self.init_states:
+        if (place_object is not None or multiccd) and self.init_states:
             raise ValueError(
-                "Place tasks have no recorded initial states; build the env with init_states=False"
+                "Place tasks and custom meshes have no recorded initial states; "
+                "build the env with init_states=False"
             )
         self.place_object = place_object
+        self.multiccd = multiccd
         self.initial_pose = initial_pose
         self.place_criteria = place_criteria or PlaceCriteria()
         self._up_axis = np.array([0.0, 0.0, 1.0])
@@ -233,15 +240,21 @@ class CustomLiberoEnv(LiberoEnv):
         }
 
     def reset(self, seed: int | None = None, **kwargs: Any) -> tuple[dict, dict]:
-        """Reset the episode; for place tasks, set the object's initial pose before settling."""
-        if self.place_object is None:
+        """Reset the episode; set multiccd and the place object's initial pose before settling."""
+        if self.place_object is None and not self.multiccd:
             return super().reset(seed=seed, **kwargs)
-        # Mirrors LiberoEnv.reset without recorded initial states, plus _set_initial_pose().
+        # Mirrors LiberoEnv.reset without recorded initial states, plus the two additions below.
         self._ensure_env()
         gym.Env.reset(self, seed=seed)
         self._env.seed(seed)
         raw_obs = self._env.reset()
-        self._set_initial_pose()
+        if self.multiccd:
+            # A hard reset rebuilds the MuJoCo model, so the flag is set again on every reset.
+            self.sim_env.sim.model.opt.enableflags |= int(
+                mujoco.mjtEnableBit.mjENBL_MULTICCD
+            )
+        if self.place_object is not None:
+            self._set_initial_pose()
         for _ in range(self.num_steps_wait):
             raw_obs, _, _, _ = self._env.step(get_libero_dummy_action())
         for robot in self._env.robots:
@@ -599,6 +612,10 @@ def main() -> None:
         )
         run_name = f"{run_name}_{category}"
     elif place_task is not None:
+        if place_task.mesh is not None:
+            # A mesh from simulator/meshes/ must be registered as a LIBERO object before the env is built.
+            mesh_scale = fit_mesh_scale(place_task.mesh, place_task.mesh_size)
+            register_mesh_object(place_task.mesh, mesh_scale)
         original_instruction = place_task.language
         instruction = args.instruction or place_task.language
         bddl_text = make_place_bddl(place_task, instruction)
@@ -621,11 +638,12 @@ def main() -> None:
     )
     set_seed(args.seed)
 
-    place_kwargs: dict[str, Any] = {}
+    # Meshes from simulator/meshes/ need multi-point contacts to come to rest (see CustomLiberoEnv).
+    place_kwargs: dict[str, Any] = {"multiccd": mesh_scale is not None}
     place_criteria: PlaceCriteria | None = None
     if place_task is not None:
         place_criteria = PlaceCriteria(require_upright=place_task.require_upright)
-        place_kwargs = {
+        place_kwargs |= {
             "place_object": object_of_interest,
             "initial_pose": place_task.initial_pose,
             "place_criteria": place_criteria,
@@ -663,7 +681,7 @@ def main() -> None:
         max_steps=max_steps,
         init_states=env_cfg.init_states,
         scene=args.scene,
-        mesh=args.mesh,
+        mesh=args.mesh or (place_task.mesh if place_task else None),
         mesh_scale=mesh_scale,
         place_task=args.place_task,
         place_criteria=place_criteria,

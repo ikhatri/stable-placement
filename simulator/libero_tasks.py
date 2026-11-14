@@ -23,6 +23,7 @@ from string import Template
 import yaml
 from libero.libero import benchmark, get_libero_path
 from libero.libero.envs.bddl_utils import robosuite_parse_problem
+from libero_objects import mesh_category
 
 PLACE_BDDL_TEMPLATE = (
     Path(__file__).resolve().parent / "libero_bddl" / "place_on_stove.bddl"
@@ -44,40 +45,59 @@ class PlaceTask:
     """A place-on-stove task.
 
     Attributes:
-        category: LIBERO object category, e.g. ``"white_yellow_mug"``.
+        category: LIBERO object category in the task file, e.g. ``"white_yellow_mug"``. For a mesh
+            it is derived from the file name (``icosahedron.obj`` -> ``"icosahedron"``).
         initial_pose: ``"upright"`` (LIBERO's default placement) or ``"lying"`` (on its side).
         require_upright: Whether success needs the object to end upright on the stove.
         language: Instruction given to the policy.
+        mesh: Mesh file in ``simulator/meshes/`` (or an absolute path) to use instead of a built-in
+            LIBERO object; it must be registered (``libero_objects.register_mesh_object``) before
+            the env is built.
+        mesh_size: Largest extent of the mesh in metres, used to scale it.
     """
 
     category: str
     initial_pose: str
     require_upright: bool
     language: str
+    mesh: str | None = None
+    mesh_size: float = 0.06
 
 
 def load_place_tasks(path: Path = PLACE_TASKS_FILE) -> dict[str, PlaceTask]:
     """Load the place tasks defined in a YAML file (``libero_bddl/place_tasks.yaml`` by default).
 
+    Each task names its object with exactly one of ``category`` (a built-in LIBERO object) or
+    ``mesh`` (a file in ``simulator/meshes/``, optionally with ``mesh_size``).
+
     Raises:
-        ValueError: If a task has missing or unknown fields, or an invalid ``initial_pose``.
+        ValueError: If a task has missing or unknown fields, both or neither of ``category`` and
+            ``mesh``, or an invalid ``initial_pose``.
     """
-    fields = {"category", "initial_pose", "require_upright", "language"}
+    required = {"initial_pose", "require_upright", "language"}
     tasks = {}
     for name, spec in (yaml.safe_load(path.read_text()) or {}).items():
-        if set(spec) != fields:
+        has_mesh = "mesh" in spec
+        allowed = required | ({"mesh", "mesh_size"} if has_mesh else {"category"})
+        if ("category" in spec) == has_mesh:
             raise ValueError(
-                f"{path}: task {name!r} must have exactly the fields {sorted(fields)}"
+                f"{path}: task {name!r} needs exactly one of 'category' or 'mesh'"
+            )
+        if not required <= set(spec) or not set(spec) <= allowed:
+            raise ValueError(
+                f"{path}: task {name!r} must have the fields {sorted(allowed)}"
             )
         if spec["initial_pose"] not in ("upright", "lying"):
             raise ValueError(
                 f"{path}: task {name!r} has initial_pose {spec['initial_pose']!r}"
             )
         tasks[name] = PlaceTask(
-            category=str(spec["category"]),
+            category=mesh_category(spec["mesh"]) if has_mesh else str(spec["category"]),
             initial_pose=spec["initial_pose"],
             require_upright=bool(spec["require_upright"]),
             language=str(spec["language"]),
+            mesh=spec.get("mesh"),
+            mesh_size=float(spec.get("mesh_size", 0.06)),
         )
     return tasks
 

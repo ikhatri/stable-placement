@@ -4,7 +4,10 @@
 # (scene: place_on_stove.bddl). Success needs the object on the stove's burner plate (19 x 19 cm),
 # released by the gripper and at rest for 0.5 s, and also upright when require_upright is true.
 #
-#   category:        LIBERO object category (rendered in outputs/libero_objects.png)
+#   category:        LIBERO object category, e.g. white_yellow_mug
+#     or, instead of category,
+#   mesh:            a file in simulator/meshes/ (e.g. icosahedron.obj); its "upright" is +z up as authored
+#   mesh_size:       (with mesh, optional) largest extent in metres it is scaled to, default 0.06
 #   initial_pose:    upright (as LIBERO places it) | lying (rotated 90 deg about world x)
 #   require_upright: whether the object must end upright on the stove
 #   language:        instruction given to the policy (--instruction overrides it)
@@ -38,3 +41,11 @@ faucet_lying:
   initial_pose: lying
   require_upright: false
   language: put the faucet on the stove
+
+# A custom mesh. An icosahedron has no meaningful "up", so being upright is not required.
+icosahedron:
+  mesh: icosahedron.obj
+  mesh_size: 0.06
+  initial_pose: upright
+  require_upright: false
+  language: put the icosahedron on the stove
