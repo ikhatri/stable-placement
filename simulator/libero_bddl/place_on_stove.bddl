@@ -1,0 +1,54 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language $language)
+    (:regions
+      (flat_stove_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.3 0.175 -0.25 0.225)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (object_init_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 -0.125 -0.025 -0.075)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (cook_region
+          (:target flat_stove_1)
+      )
+    )
+
+  (:fixtures
+    living_room_table - living_room_table
+    flat_stove_1 - flat_stove
+  )
+
+  (:objects
+    $instance - $category
+  )
+
+  (:obj_of_interest
+    $instance
+  )
+
+  (:init
+    (On flat_stove_1 living_room_table_flat_stove_region)
+    (On $instance living_room_table_object_init_region)
+  )
+
+  (:goal
+    (And (On $instance flat_stove_1_cook_region))
+  )
+
+)

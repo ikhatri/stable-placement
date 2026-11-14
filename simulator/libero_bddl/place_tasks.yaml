@@ -1,0 +1,40 @@
+# Place-on-stove tasks, run with: simulator/libero_simulator.py --place-task <name>
+#
+# Each task puts one LIBERO object on the living-room table next to a flat stove
+# (scene: place_on_stove.bddl). Success needs the object on the stove's burner plate (19 x 19 cm),
+# released by the gripper and at rest for 0.5 s, and also upright when require_upright is true.
+#
+#   category:        LIBERO object category (rendered in outputs/libero_objects.png)
+#   initial_pose:    upright (as LIBERO places it) | lying (rotated 90 deg about world x)
+#   require_upright: whether the object must end upright on the stove
+#   language:        instruction given to the policy (--instruction overrides it)
+
+mug_upright:
+  category: white_yellow_mug
+  initial_pose: upright
+  require_upright: true
+  language: put the yellow and white mug on the stove
+
+mug_lying:
+  category: white_yellow_mug
+  initial_pose: lying
+  require_upright: true
+  language: put the yellow and white mug on the stove
+
+salad_dressing_upright:
+  category: new_salad_dressing
+  initial_pose: upright
+  require_upright: true
+  language: put the salad dressing on the stove
+
+salad_dressing_lying:
+  category: new_salad_dressing
+  initial_pose: lying
+  require_upright: true
+  language: put the salad dressing on the stove
+
+faucet_lying:
+  category: faucet
+  initial_pose: lying
+  require_upright: false
+  language: put the faucet on the stove
