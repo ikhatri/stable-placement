@@ -16,3 +16,6 @@ wheels/
 
 # editor settings
 .vscode/
+
+# Rollout videos / eval logs
+outputs/

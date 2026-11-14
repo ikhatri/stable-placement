@@ -21,6 +21,167 @@ Requirements beyond `uv`:
 
 Set `CPM_SOURCE_CACHE` (e.g. `export CPM_SOURCE_CACHE=~/.cache/CPM`) to keep those checkouts between rebuilds; a default location is used if you leave it unset.
 
+## π0.5 on LIBERO
+
+We run Physical Intelligence's π0.5, finetuned on LIBERO, through [LeRobot](https://github.com/huggingface/lerobot)'s PyTorch port. The checkpoint is [`lerobot/pi05_libero_finetuned`](https://huggingface.co/lerobot/pi05_libero_finetuned). `uv sync` already installs the policy and the LIBERO simulator ([`hf-libero`](https://pypi.org/project/hf-libero/), which runs on robosuite 1.4.0).
+
+### 1. Configure LIBERO
+
+On its first import, LIBERO asks where to store datasets and writes the answer to `~/.libero/config.yaml`. Answering `N` keeps the defaults, which point inside the installed package:
+
+```bash
+echo N | uv run python -c "import libero.libero"
+cat ~/.libero/config.yaml
+```
+
+Set `LIBERO_CONFIG_PATH=/some/dir` if you want the config somewhere other than `~/.libero`.
+
+### 2. Download the LIBERO assets
+
+Scene and object meshes are downloaded from [`lerobot/libero-assets`](https://huggingface.co/datasets/lerobot/libero-assets) to `~/.cache/libero/assets/`:
+
+```bash
+MUJOCO_GL=egl uv run python -c "
+from libero.libero import benchmark, get_assets_path
+print(get_assets_path())
+s = benchmark.get_benchmark_dict()['libero_spatial']()
+print(s.n_tasks, '|', s.get_task(0).language)
+"
+```
+
+### 3. Download the π0.5 checkpoint
+
+π0.5 uses the PaliGemma tokenizer, which is gated. Before downloading:
+
+1. Accept the license at [google/paligemma-3b-pt-224](https://huggingface.co/google/paligemma-3b-pt-224).
+2. Log in so the tokenizer and checkpoint can be fetched:
+
+```bash
+uv run hf auth login
+uv run hf download lerobot/pi05_libero_finetuned
+```
+
+### 4. Sanity-check with the original LIBERO evaluator
+
+```bash
+MUJOCO_GL=egl uv run lerobot-eval \
+  --policy.path=lerobot/pi05_libero_finetuned --policy.n_action_steps=10 \
+  --env.type=libero --env.task=libero_spatial --env.task_ids='[0,1]' \
+  --eval.batch_size=1 --eval.n_episodes=5 --output_dir=outputs/eval_baseline
+```
+
+Expect close to 100% success, with rollout videos in `outputs/eval_baseline/videos`. 
+
+### 5. Rolling out π0.5 on your own tasks
+
+[`simulator/libero_simulator.py`](simulator/libero_simulator.py) runs π0.5 on tasks you define in [`simulator/libero_bddl/tasks.yaml`](simulator/libero_bddl/tasks.yaml). It uses the same env settings and observation processing as `lerobot-eval`, but each task sets its own instruction, object and success check.
+
+```bash
+MUJOCO_GL=egl uv run python simulator/libero_simulator.py                          # every task in tasks.yaml
+MUJOCO_GL=egl uv run python simulator/libero_simulator.py mug_lying icosahedron    # only these tasks
+```
+
+Options: `--checkpoint` (an HF repo id or a local `pretrained_model` dir, default `lerobot/pi05_libero_finetuned`), `--n-episodes` (default 5), `--seed` (episode *k* uses seed + *k*, default 1000), `--max-steps`, `--tasks-file`, `--out` (default `outputs/libero`), `--no-video`.
+
+**Success.** A task succeeds only when the object is *placed*. All of these must hold for 10 consecutive steps (0.5 s):
+- the object touches the `surface`, doesn't touch the table or floor, and its centre is over the surface
+- the gripper doesn't touch it
+- it is at rest (speed below 2 cm/s and 0.3 rad/s)
+- if `require_upright`, it is tilted less than 15° from its upright pose
+
+The thresholds are in `PlaceCriteria` in [`simulator/libero_place_criteria.py`](simulator/libero_place_criteria.py). To evaluate stock LIBERO tasks unchanged with LIBERO's own success check, use `lerobot-eval` (step 4).
+
+**Outputs.** Each run writes `outputs/libero/<timestamp>/`:
+- `results.json`: the success rate of every task.
+- `<task>/ep<k>.mp4`: the agent-view video of episode *k*.
+- `<task>/summary.json`: the task definition and settings, and per episode:
+  - success and step count
+  - the object's final pose
+  - each place condition at the last step
+  - LIBERO's own goal check (`bddl_success`)
+- `<task>/task.bddl`: the generated task file, when the task swaps an object or uses a scene of our own.
+
+#### Defining a task
+
+A task uses a stock LIBERO task's scene and gives the policy your own instruction. Optionally, it swaps the manipulated object for another LIBERO object or for one of your meshes:
+
+```yaml
+tasks:
+  goal_bowl_on_stove:                # same scene and objects, new instruction and goal
+    suite: libero_goal
+    task_id: 8
+    surface: flat_stove_1_burner     # the stove's plate, not its knob
+    language: put the bowl on the stove
+
+  goal_white_bowl_on_plate:          # swap in another LIBERO object
+    suite: libero_goal
+    task_id: 8
+    object: white_bowl
+    language: put the white bowl on the plate
+
+  goal_icosahedron_on_plate:         # swap in a mesh from simulator/meshes/
+    suite: libero_goal
+    task_id: 8
+    object: icosahedron.obj
+    language: put the icosahedron on the plate
+
+  mug_lying:                         # start lying, must end upright on the stove's plate
+    suite: libero_goal
+    task_id: 1
+    object: white_yellow_mug
+    surface: flat_stove_1_burner
+    initial_pose: lying              # upright (as LIBERO places it) | lying (rotated 90° about world x)
+    require_upright: true
+    language: put the yellow and white mug on the stove
+```
+
+- **Find a task:** `libero_simulator.py --list-suite libero_goal` prints a suite's task ids and original instructions.
+- **Which object is swapped:** the task's manipulated object (the first `:obj_of_interest` in its BDDL file). Pick another with `replace: cream_cheese_1`. Objects that own a goal region (such as `basket_1`) can't be swapped.
+- **`surface`:** defaults to what the original goal places the object on or in (`plate_1`, `basket_1`, …). Set it when your instruction asks for something else, as in `goal_bowl_on_stove`. It takes an object or fixture instance from the task's BDDL file, or a body name.
+- **Starting layout:** without `object`, the scene starts from LIBERO's recorded initial states. With `object`, objects are placed at random inside the scene's regions, controlled by `--seed`.
+- **Stock files:** the stock task files in `.venv` are only read. Each run writes its own `task.bddl`.
+
+#### Scenes without distractors
+
+A task can also use a scene of our own instead of `suite`/`task_id`: `scene: <name>` loads the BDDL template `simulator/libero_bddl/scenes/<name>.bddl`. [`stove_table`](simulator/libero_bddl/scenes/stove_table.bddl) is a living-room table with a flat stove and the target object only, nothing else:
+
+```yaml
+  table_mug_lying:
+    scene: stove_table
+    object: white_yellow_mug           # required
+    surface: flat_stove_1_burner       # required
+    initial_pose: lying
+    require_upright: true
+    language: put the yellow and white mug on the stove
+```
+
+- **Starting layout:** the object starts at a random spot in a 5 × 5 cm region in front of the robot, controlled by `--seed`.
+- **New scene:** copy a stock BDDL file (in `.venv/lib/python3.12/site-packages/libero/libero/bddl_files/`) or `stove_table.bddl` into `scenes/`. Write the target object as `$instance - $category` (and `$instance` wherever else it appears), and the instruction as `(:language $language)`. The `(define (problem ...))` line must name a LIBERO problem class, e.g. `LIBERO_Living_Room_Tabletop_Manipulation`, `LIBERO_Tabletop_Manipulation` or `LIBERO_Floor_Manipulation`.
+- **Env settings:** the env is built from libero_10 task 4 before the scene's file replaces it, so scene tasks get its 520-step limit.
+- **Not seen in training:** π0.5 was trained on the stock scenes, and a living-room table with a stove is not one of them.
+
+#### Objects
+
+`object` is either a LIBERO object category or a mesh file:
+- **LIBERO objects:** list the categories with `uv run python -c "from libero.libero.envs.objects import get_object_dict; print(sorted(get_object_dict()))"`. `cherries`, `corn` and `mayo` have no meshes in the downloaded assets.
+- **Your meshes:** put an `.obj` or `.stl` file in [`simulator/meshes/`](simulator/meshes/).
+  - The mesh is used as authored, with **+z up**; that is its upright pose.
+  - `mesh_size` sets its largest dimension (default 0.06 m), and mass comes from a density of 500 kg/m³.
+- **Rolling:** round objects (bowls, cans) started `lying` roll; check the first frames of the video.
+
+#### Where things are
+
+| File | Contents |
+|---|---|
+| [`simulator/libero_bddl/tasks.yaml`](simulator/libero_bddl/tasks.yaml) | the tasks |
+| [`simulator/libero_bddl/scenes/`](simulator/libero_bddl/scenes/) | scene templates (`scene:`) |
+| [`simulator/libero_simulator.py`](simulator/libero_simulator.py) | CLI, rollout loop, `CustomLiberoEnv` (task files, start poses, multiccd) |
+| [`simulator/libero_place_criteria.py`](simulator/libero_place_criteria.py) | the place success check and its thresholds |
+| [`simulator/libero_tasks.py`](simulator/libero_tasks.py) | loading `tasks.yaml`, building task files, object swapping |
+| [`simulator/libero_objects.py`](simulator/libero_objects.py) | registers meshes from `simulator/meshes/` as LIBERO objects |
+
+> **Note:** the project is pinned to robosuite 1.4.0 to match LIBERO. `simulator/simulator.py` was written against robosuite 1.5 and may not run unchanged.
+
 ## Exploring the stability score
 
 `scripts/stability_gui.py` opens an interactive [viser](https://viser.studio) session (default `http://localhost:8080`) that drops a mesh into the middle of the scene and shows the differentiable score `S(R) = log sum_k p_k exp(beta * n . n_k)` live, along with the analytical gradient the diffusion policy would be guided by:

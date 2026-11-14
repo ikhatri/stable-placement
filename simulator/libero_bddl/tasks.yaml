@@ -1,0 +1,141 @@
+# Rollout tasks for simulator/libero_simulator.py:
+#   uv run python simulator/libero_simulator.py [TASK ...]    (no names: run every task)
+#
+# Every task here counts as a success only when the object is *placed*: it rests on the surface,
+# the gripper has let go, and it stays at rest (and upright, if required) for 0.5 s. To evaluate
+# stock LIBERO tasks unchanged with LIBERO's own success check, use lerobot-eval instead.
+#
+# Task fields
+#   language:        instruction given to the policy (required)
+#   suite, task_id:  the stock LIBERO task whose scene is used (list a suite: libero_simulator.py --list-suite libero_goal)
+#   scene:           ... or a scene of our own: simulator/libero_bddl/scenes/<scene>.bddl
+#                    (stove_table: living-room table with a flat stove and the target object only, no distractors)
+#   object:          LIBERO object category (e.g. white_bowl) or mesh file in simulator/meshes/ (e.g. icosahedron.obj).
+#                    Stock scene: replaces the manipulated object (omit to keep it). Own scene: the target object (required).
+#   mesh_size:       largest extent of a mesh object in metres (default 0.06)
+#   replace:         stock scene only: instance to replace (default: the task's manipulated object)
+#   surface:         object instance (e.g. plate_1) or body to place on.
+#                    Stock scene: defaults to the target of the task's goal. Own scene: required.
+#   initial_pose:    upright (as LIBERO places it; a mesh as authored, +z up) | lying (rotated 90 deg about world x)
+#   require_upright: whether the object must end upright (default false)
+
+tasks:
+  goal_bowl_on_plate:                  # libero_goal task 8 as is, judged by the place check
+    suite: libero_goal
+    task_id: 8
+    language: put the bowl on the plate
+
+  goal_bowl_on_stove:                  # same scene, new instruction and goal
+    suite: libero_goal
+    task_id: 8
+    surface: flat_stove_1_burner       # the stove's plate, not its knob
+    language: put the bowl on the stove
+
+  goal_white_bowl_on_plate:            # swap in another LIBERO object
+    suite: libero_goal
+    task_id: 8
+    object: white_bowl
+    language: put the white bowl on the plate
+
+  goal_icosahedron_on_plate:           # swap in a custom mesh
+    suite: libero_goal
+    task_id: 8
+    object: icosahedron.obj
+    language: put the icosahedron on the plate
+
+  # --- Place on the stove: libero_goal task 1 ("put the bowl on the stove"), bowl swapped ------
+  mug_upright:
+    suite: libero_goal
+    task_id: 1
+    object: white_yellow_mug
+    surface: flat_stove_1_burner       # the stove's plate, not its knob
+    initial_pose: upright
+    require_upright: true
+    language: put the yellow and white mug on the stove
+
+  mug_lying:
+    suite: libero_goal
+    task_id: 1
+    object: white_yellow_mug
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    require_upright: true
+    language: put the yellow and white mug on the stove
+
+  salad_dressing_upright:
+    suite: libero_goal
+    task_id: 1
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    initial_pose: upright
+    require_upright: true
+    language: put the salad dressing on the stove
+
+  salad_dressing_lying:
+    suite: libero_goal
+    task_id: 1
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    require_upright: true
+    language: put the salad dressing on the stove
+
+  faucet_lying:                        # too big for libero_goal: libero_10 task 2 (stove, frying pan), moka pot swapped
+    suite: libero_10
+    task_id: 2
+    object: faucet
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    language: put the faucet on the stove
+
+  icosahedron:                         # an icosahedron has no meaningful "up"
+    suite: libero_goal
+    task_id: 1
+    object: icosahedron.obj
+    mesh_size: 0.06
+    surface: flat_stove_1_burner
+    language: put the icosahedron on the stove
+
+  # --- No distractors: scene stove_table (living-room table, flat stove, the object) ----------
+  table_mug_upright:
+    scene: stove_table
+    object: white_yellow_mug
+    surface: flat_stove_1_burner
+    require_upright: true
+    language: put the yellow and white mug on the stove
+
+  table_mug_lying:
+    scene: stove_table
+    object: white_yellow_mug
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    require_upright: true
+    language: put the yellow and white mug on the stove
+
+  table_salad_dressing_upright:
+    scene: stove_table
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    require_upright: true
+    language: put the salad dressing on the stove
+
+  table_salad_dressing_lying:
+    scene: stove_table
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    require_upright: true
+    language: put the salad dressing on the stove
+
+  table_faucet_lying:
+    scene: stove_table
+    object: faucet
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    language: put the faucet on the stove
+
+  table_icosahedron:
+    scene: stove_table
+    object: icosahedron.obj
+    surface: flat_stove_1_burner
+    language: put the icosahedron on the stove
