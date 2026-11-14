@@ -1,8 +1,11 @@
 """Define rollout tasks in ``libero_bddl/tasks.yaml`` and turn them into runnable LIBERO tasks.
 
-A task uses a stock LIBERO task's scene (``suite`` + ``task_id``) and gives the policy its own
-instruction (``language``). It may swap the manipulated object for another LIBERO object or a mesh
-from ``simulator/meshes/`` (``object``).
+A task gives the policy its own instruction (``language``) in one of two kinds of scene:
+
+* a stock LIBERO task's scene (``suite`` + ``task_id``), optionally with the manipulated object
+  swapped for another LIBERO object or a mesh from ``simulator/meshes/`` (``object``);
+* a scene of our own (``scene``): a BDDL template ``libero_bddl/scenes/<scene>.bddl`` whose target
+  object (``$instance - $category``) and ``$language`` are filled in from the task.
 
 Success is the *place* check of :mod:`libero_place_criteria` (the object placed on the ``surface``,
 released, at rest and optionally upright), not LIBERO's own goal check. To evaluate stock tasks
@@ -15,6 +18,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from string import Template
 
 import yaml
 from libero.libero import benchmark, get_libero_path
@@ -23,6 +27,10 @@ from libero_objects import fit_mesh_scale, register_mesh_object
 
 BDDL_DIR = Path(__file__).resolve().parent / "libero_bddl"
 TASKS_FILE = BDDL_DIR / "tasks.yaml"
+SCENES_DIR = BDDL_DIR / "scenes"
+# Stock task the env of a scene task is constructed from (its settings, e.g. the 520-step limit),
+# before the scene's BDDL file replaces the task.
+SCENE_ENV_TASK = ("libero_10", 4)
 MESH_SUFFIXES = (".obj", ".stl")
 INITIAL_POSES = ("upright", "lying")
 # Fixture categories that are the scene's table or floor rather than a receptacle.
@@ -37,19 +45,22 @@ class TaskSpec:
         language: Instruction given to the policy.
         suite: Stock suite whose scene is used, e.g. ``"libero_goal"``.
         task_id: Task index in ``suite``.
-        object: LIBERO object category or mesh file (``.obj``/``.stl`` in ``simulator/meshes/``) that
-            replaces the manipulated object; omitted, the object is kept.
+        scene: Instead of ``suite`` + ``task_id``: name of a template in ``libero_bddl/scenes/``.
+        object: LIBERO object category or mesh file (``.obj``/``.stl`` in ``simulator/meshes/``). In a
+            stock scene it replaces the manipulated object (omitted, the object is kept); in a scene
+            of our own it is the target object (required).
         mesh_size: Largest extent of a mesh object in metres.
-        replace: Instance to replace (default: the task's manipulated object).
-        surface: Object instance or body to place on. Defaults to the target of the stock task's BDDL
-            goal (``plate_1``, ``basket_1``, ...).
+        replace: Instance to replace in a stock scene (default: the task's manipulated object).
+        surface: Object instance or body to place on. In a stock scene it defaults to the target of
+            the task's BDDL goal (``plate_1``, ``basket_1``, ...); a scene task must set it.
         initial_pose: ``"upright"`` (as LIBERO places it) or ``"lying"`` (rotated 90° about world x).
         require_upright: Whether the object must end upright.
     """
 
     language: str
-    suite: str
-    task_id: int
+    suite: str | None = None
+    task_id: int | None = None
+    scene: str | None = None
     object: str | None = None
     mesh_size: float = 0.06
     replace: str | None = None
@@ -58,7 +69,11 @@ class TaskSpec:
     require_upright: bool = False
 
     def __post_init__(self) -> None:
-        """Reject an unknown ``initial_pose`` when the tasks file is loaded."""
+        """Reject inconsistent fields when the tasks file is loaded."""
+        if (self.scene is None) == (self.suite is None or self.task_id is None):
+            raise ValueError("set either suite and task_id, or scene")
+        if self.scene is not None and (self.object is None or self.surface is None):
+            raise ValueError("a scene task needs an object and a surface")
         if self.initial_pose not in INITIAL_POSES:
             raise ValueError(
                 f"initial_pose must be one of {INITIAL_POSES}, got {self.initial_pose!r}"
@@ -78,8 +93,8 @@ class PreparedTask:
         suite: Suite the env is constructed from.
         task_id: Task of ``suite`` the env is constructed from.
         bddl_text: BDDL to load instead of the stock task's, or ``None`` to load the stock task.
-        init_states: Whether to use LIBERO's recorded initial states (only when no object is swapped).
-        original_language: The stock task's instruction.
+        init_states: Whether to use LIBERO's recorded initial states (only an unchanged stock scene).
+        original_language: The stock task's instruction, or ``None`` for a scene of our own.
         place_object: Instance name of the object to place.
         surface: Object instance or body to place it on.
         mesh_scale: Scale of a mesh object, or ``None``.
@@ -89,7 +104,7 @@ class PreparedTask:
     task_id: int
     bddl_text: str | None
     init_states: bool
-    original_language: str
+    original_language: str | None
     place_object: str
     surface: str
     mesh_scale: float | None
@@ -136,6 +151,25 @@ def prepare_task(task: TaskSpec) -> PreparedTask:
         category = register_mesh_object(task.object, mesh_scale)
     elif task.object is not None:
         category = task.object
+
+    if task.scene is not None:
+        instance = f"{category}_1"
+        bddl_text = Template(
+            (SCENES_DIR / f"{task.scene}.bddl").read_text()
+        ).substitute(
+            language=re.sub(r"[()]", "", task.language).strip(),
+            instance=instance,
+            category=category,
+        )
+        return PreparedTask(
+            *SCENE_ENV_TASK,
+            bddl_text,
+            init_states=False,
+            original_language=None,
+            place_object=instance,
+            surface=task.surface,
+            mesh_scale=mesh_scale,
+        )
 
     bddl_file, original_language = stock_task(task.suite, task.task_id)
     problem = robosuite_parse_problem(bddl_file)

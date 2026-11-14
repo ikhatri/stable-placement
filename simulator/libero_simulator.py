@@ -4,9 +4,10 @@
     MUJOCO_GL=egl uv run python simulator/libero_simulator.py mug_lying icosahedron   # some tasks
     MUJOCO_GL=egl uv run python simulator/libero_simulator.py --list-suite libero_goal
 
-Tasks are stock LIBERO scenes, optionally with the manipulated object swapped for another LIBERO
-object or a mesh from ``simulator/meshes/``, each with its own instruction. Success is the place check of :mod:`libero_place_criteria`: the object rests
-on its surface, released, at rest (and upright if required) for 0.5 s.
+Tasks are stock LIBERO scenes (optionally with the manipulated object swapped for another LIBERO
+object or a mesh from ``simulator/meshes/``) or scenes of our own from ``libero_bddl/scenes/``, each
+with its own instruction. Success is the place check of :mod:`libero_place_criteria`: the object
+rests on its surface, released, at rest (and upright if required) for 0.5 s.
 
 The rollout loop mirrors ``rollout()`` in ``lerobot/scripts/lerobot_eval.py`` (same env settings,
 observation conversion and processors), except that the instruction given to the policy is ours.
@@ -233,7 +234,7 @@ class TaskSummary:
     task: str
     spec: TaskSpec
     instruction: str
-    original_instruction: str
+    original_instruction: str | None
     suite: str
     task_id: int
     bddl_file: str | None

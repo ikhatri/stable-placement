@@ -99,7 +99,7 @@ The thresholds are in `PlaceCriteria` in [`simulator/libero_place_criteria.py`](
   - the object's final pose
   - each place condition at the last step
   - LIBERO's own goal check (`bddl_success`)
-- `<task>/task.bddl`: the generated task file, when the task swaps an object.
+- `<task>/task.bddl`: the generated task file, when the task swaps an object or uses a scene of our own.
 
 #### Defining a task
 
@@ -141,6 +141,25 @@ tasks:
 - **Starting layout:** without `object`, the scene starts from LIBERO's recorded initial states. With `object`, objects are placed at random inside the scene's regions, controlled by `--seed`.
 - **Stock files:** the stock task files in `.venv` are only read. Each run writes its own `task.bddl`.
 
+#### Scenes without distractors
+
+A task can also use a scene of our own instead of `suite`/`task_id`: `scene: <name>` loads the BDDL template `simulator/libero_bddl/scenes/<name>.bddl`. [`stove_table`](simulator/libero_bddl/scenes/stove_table.bddl) is a living-room table with a flat stove and the target object only, nothing else:
+
+```yaml
+  table_mug_lying:
+    scene: stove_table
+    object: white_yellow_mug           # required
+    surface: flat_stove_1_burner       # required
+    initial_pose: lying
+    require_upright: true
+    language: put the yellow and white mug on the stove
+```
+
+- **Starting layout:** the object starts at a random spot in a 5 × 5 cm region in front of the robot, controlled by `--seed`.
+- **New scene:** copy a stock BDDL file (in `.venv/lib/python3.12/site-packages/libero/libero/bddl_files/`) or `stove_table.bddl` into `scenes/`. Write the target object as `$instance - $category` (and `$instance` wherever else it appears), and the instruction as `(:language $language)`. The `(define (problem ...))` line must name a LIBERO problem class, e.g. `LIBERO_Living_Room_Tabletop_Manipulation`, `LIBERO_Tabletop_Manipulation` or `LIBERO_Floor_Manipulation`.
+- **Env settings:** the env is built from libero_10 task 4 before the scene's file replaces it, so scene tasks get its 520-step limit.
+- **Not seen in training:** π0.5 was trained on the stock scenes, and a living-room table with a stove is not one of them.
+
 #### Objects
 
 `object` is either a LIBERO object category or a mesh file:
@@ -155,6 +174,7 @@ tasks:
 | File | Contents |
 |---|---|
 | [`simulator/libero_bddl/tasks.yaml`](simulator/libero_bddl/tasks.yaml) | the tasks |
+| [`simulator/libero_bddl/scenes/`](simulator/libero_bddl/scenes/) | scene templates (`scene:`) |
 | [`simulator/libero_simulator.py`](simulator/libero_simulator.py) | CLI, rollout loop, `CustomLiberoEnv` (task files, start poses, multiccd) |
 | [`simulator/libero_place_criteria.py`](simulator/libero_place_criteria.py) | the place success check and its thresholds |
 | [`simulator/libero_tasks.py`](simulator/libero_tasks.py) | loading `tasks.yaml`, building task files, object swapping |

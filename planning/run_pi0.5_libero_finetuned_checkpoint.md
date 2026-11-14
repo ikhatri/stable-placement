@@ -151,7 +151,7 @@ Added beyond the plan:
 - **Dependencies.** `pyyaml` is a direct dependency.
 - **Tests.** The unit tests from Verification 8 were written and passed (51 total), then removed at the user's request. `uv run pytest` runs only the binding tests again.
 - **YAML-only workflow (replaces the CLI options above).** All experiments are defined in `simulator/libero_bddl/tasks.yaml`, and `libero_simulator.py [TASK ...]` runs the named tasks, or all of them. The policy is loaded once, and results go to `outputs/libero/<timestamp>/`.
-  - A task uses a stock scene (`suite` + `task_id`), optionally swapping the manipulated object for a LIBERO object or a mesh. New scenes (BDDL templates) were tried and removed for now: π0.5 has seen the stock scenes, and the stove tasks moved to libero_goal task 1 (bowl swapped) and, for the faucet, libero_10 task 2 (moka pot swapped).
+  - A task uses a stock scene (`suite` + `task_id`), optionally swapping the manipulated object for a LIBERO object or a mesh. The stove tasks use libero_goal task 1 (bowl swapped) and, for the faucet, libero_10 task 2 (moka pot swapped), since π0.5 has seen those scenes. For runs without distractors, `scene: stove_table` loads the template `libero_bddl/scenes/stove_table.bddl` (living-room table, flat stove, the object only); its tasks are prefixed `table_`.
   - Every task is judged by the place check. Its `surface` defaults to the stock goal's target.
   - Stock tasks run unchanged with LIBERO's own success check through `lerobot-eval`.
   - The place check lives in `simulator/libero_place_criteria.py`. `--mesh`/`--scene`/`--instruction`/`--place-task` and instruction auto-generation were removed.

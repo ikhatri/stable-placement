@@ -7,12 +7,15 @@
 #
 # Task fields
 #   language:        instruction given to the policy (required)
-#   suite, task_id:  the stock LIBERO task whose scene is used (required; list a suite: libero_simulator.py --list-suite libero_goal)
-#   object:          LIBERO object category (e.g. white_bowl) or mesh file in simulator/meshes/ (e.g. icosahedron.obj)
-#                    that replaces the manipulated object (omit to keep it)
+#   suite, task_id:  the stock LIBERO task whose scene is used (list a suite: libero_simulator.py --list-suite libero_goal)
+#   scene:           ... or a scene of our own: simulator/libero_bddl/scenes/<scene>.bddl
+#                    (stove_table: living-room table with a flat stove and the target object only, no distractors)
+#   object:          LIBERO object category (e.g. white_bowl) or mesh file in simulator/meshes/ (e.g. icosahedron.obj).
+#                    Stock scene: replaces the manipulated object (omit to keep it). Own scene: the target object (required).
 #   mesh_size:       largest extent of a mesh object in metres (default 0.06)
-#   replace:         instance to replace (default: the task's manipulated object)
-#   surface:         object instance (e.g. plate_1) or body to place on (default: the target of the stock task's goal)
+#   replace:         stock scene only: instance to replace (default: the task's manipulated object)
+#   surface:         object instance (e.g. plate_1) or body to place on.
+#                    Stock scene: defaults to the target of the task's goal. Own scene: required.
 #   initial_pose:    upright (as LIBERO places it; a mesh as authored, +z up) | lying (rotated 90 deg about world x)
 #   require_upright: whether the object must end upright (default false)
 
@@ -90,5 +93,49 @@ tasks:
     task_id: 1
     object: icosahedron.obj
     mesh_size: 0.06
+    surface: flat_stove_1_burner
+    language: put the icosahedron on the stove
+
+  # --- No distractors: scene stove_table (living-room table, flat stove, the object) ----------
+  table_mug_upright:
+    scene: stove_table
+    object: white_yellow_mug
+    surface: flat_stove_1_burner
+    require_upright: true
+    language: put the yellow and white mug on the stove
+
+  table_mug_lying:
+    scene: stove_table
+    object: white_yellow_mug
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    require_upright: true
+    language: put the yellow and white mug on the stove
+
+  table_salad_dressing_upright:
+    scene: stove_table
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    require_upright: true
+    language: put the salad dressing on the stove
+
+  table_salad_dressing_lying:
+    scene: stove_table
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    require_upright: true
+    language: put the salad dressing on the stove
+
+  table_faucet_lying:
+    scene: stove_table
+    object: faucet
+    surface: flat_stove_1_burner
+    initial_pose: lying
+    language: put the faucet on the stove
+
+  table_icosahedron:
+    scene: stove_table
+    object: icosahedron.obj
     surface: flat_stove_1_burner
     language: put the icosahedron on the stove
