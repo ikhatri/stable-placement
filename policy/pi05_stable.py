@@ -1,0 +1,246 @@
+
+from pathlib import Path
+from typing import Any
+from dataclasses import dataclass
+from typing import Callable, Annotated
+
+import numpy as np
+import torch
+from transformers import DynamicCache
+from dltype import FloatTensor, dltyped
+
+# from simulator.libero_simulator import CustomLiberoEnv
+from lerobot.policies.pi05 import PI05Policy
+from lerobot.policies.pi05.modeling_pi05 import PI05Pytorch
+from lerobot.policies.pi05 import PI05Policy
+
+import mujoco
+import trimesh
+
+from resting_rigid_bodies_torch import StabilityGuidance
+
+@dataclass
+class Guidance:
+    cost_fn: Callable[[torch.Tensor], torch.Tensor]  # [B, H, D] model-space actions -> [B]
+    scale: float = 1.0
+    t_min: float = 0.1       # caps the 1/t blow-up near t=0
+    normalize_grad: bool = True
+
+
+class GuidedPI05Pytorch(PI05Pytorch):
+    guidance: Guidance | None = None
+
+    @dltyped()
+    def denoise_step(self,
+                     prefix_pad_masks: Any,
+                     past_key_values: DynamicCache,
+                     x_t: Annotated[torch.Tensor, FloatTensor["1 H D"]],
+                     timestep: Annotated[torch.Tensor, FloatTensor["1"]]
+        ) -> Annotated[torch.Tensor, FloatTensor["1 H D"]]:
+
+        v_t = super().denoise_step(prefix_pad_masks, past_key_values, x_t, timestep)
+        g = self.guidance
+        if g is None or g.scale == 0.0:
+            return v_t
+
+        t = timestep.reshape(-1, 1, 1).float()
+        with torch.enable_grad():  # sample_actions runs under no_grad
+            a_hat = (x_t.float() - t * v_t.float()).detach().requires_grad_(True)
+            cost = g.cost_fn(a_hat).sum()
+            (grad,) = torch.autograd.grad(cost, a_hat)
+        if g.normalize_grad:
+            # grad = grad / (grad.flatten(1).norm(dim=1).view(-1, 1, 1) + 1e-8)
+            grad = grad / max(1.0, grad.flatten(1).norm(dim=1).max().item())   # clip, don't normalize
+        v_guided = v_t.float() + g.scale * grad / t.clamp_min(g.t_min)
+        return v_guided.to(v_t.dtype)
+
+class CustomPI05Policy(PI05Policy):
+    """Custom implementation of pi0.5 for adding inference time guidance"""
+
+    def __init__(self, config, *args, **kwargs):
+        super().__init__(config, *args, **kwargs)
+        # Class swap keeps weights/state intact; from_pretrained builds via __init__, so this persists.
+        self.model.__class__ = GuidedPI05Pytorch
+
+    def register_object(self, obj: str):
+        self.obj_id = obj
+
+    def load_mesh(self, env: Any):
+        sim_env = env.sim_env
+        model, data = sim_env.sim.model._model, sim_env.sim.data._data   # raw mujoco handles
+        self.mesh = object_mesh(model, data, resolve_body_id(sim_env, self.obj_id))
+        self.stability_guidance = StabilityGuidance(vertices=self.mesh.vertices, faces=self.mesh.faces)
+
+    def set_guidance(self, g: Guidance | None):
+        self.model.guidance = g
+
+    def reset(self):
+        super().reset()
+        self.model.guidance = None
+
+def make_unnorm(postprocessor: Any, action_key="action", action_dim=7, eps=1e-8):
+    step = next(s for s in postprocessor.steps
+                if type(s).__name__ == "UnnormalizerProcessorStep")
+    print("norm_map:", step.norm_map)                     # confirm the mode for ACTION
+    stats = step.stats[action_key]                        # {'q01': ..., 'q99': ...} or {'mean','std'} etc.
+    t = lambda k: torch.as_tensor(stats[k], dtype=torch.float32)[:action_dim]
+
+    mode = str(next(v for k, v in step.norm_map.items() if "ACTION" in str(k))).upper()
+
+    if "QUANTILE" in mode:
+        lo, hi = t("q01"), t("q99")
+        def unnorm(x):
+            lo_, hi_ = lo.to(x), hi.to(x)
+            denom = torch.where((hi_ - lo_) == 0, torch.full_like(hi_, eps), hi_ - lo_)
+            return (x[..., :action_dim] + 1.0) * denom / 2.0 + lo_
+    elif "MIN_MAX" in mode:
+        lo, hi = t("min"), t("max")
+        def unnorm(x):
+            lo_, hi_ = lo.to(x), hi.to(x)
+            denom = torch.where((hi_ - lo_) == 0, torch.full_like(hi_, eps), hi_ - lo_)
+            return (x[..., :action_dim] + 1.0) * denom / 2.0 + lo_
+    elif "MEAN_STD" in mode:
+        mean, std = t("mean"), t("std")
+        def unnorm(x):
+            return x[..., :action_dim] * std.to(x) + mean.to(x)
+    else:
+        raise ValueError(f"Unhandled action normalization mode: {mode}")
+    return unnorm
+
+# def make_stabilitiy_guidance_fn(stability_guidance: StabilityGuidance, grip_transform: torch.Tensor):
+#     def cost(a_hat):
+#         a = unnorm(a_hat)
+
+@dltyped()
+def rodrigues(w: Annotated[torch.Tensor, FloatTensor["B 3"]]) -> Annotated[torch.Tensor, FloatTensor["B 3 3"]]:
+    """Convert axis-angle [..., 3] to rotation matrix [..., 3, 3].
+    Based on: https://en.wikipedia.org/wiki/Rodrigues%27_rotation_formula. Differentiable and safe at w=0
+    """
+    theta2 = (w * w).sum(-1, keepdim=True) + 1e-12
+    theta = theta2.sqrt()
+    a = (torch.sin(theta) / theta)[..., None]        # [..., 1, 1]
+    b = ((1 - torch.cos(theta)) / theta2)[..., None]
+    z = torch.zeros_like(w[..., 0])
+    K = torch.stack([z, -w[..., 2], w[..., 1],
+                     w[..., 2], z, -w[..., 0],
+                     -w[..., 1], w[..., 0], z], dim=-1).reshape(*w.shape[:-1], 3, 3)
+    I = torch.eye(3, device=w.device, dtype=w.dtype)
+    return I + a * K + b * (K @ K)
+
+def make_eef_orientation_cost(unnorm, R_cur, R_target, n_steps, rot_scale=0.5, weight=1.0):
+    """
+    unnorm:    differentiable fn, normalized actions [B,H,D] -> env-unit actions [B,H,D]
+    R_cur:     current EEF rotation matrix in world frame (3x3)
+    R_target:  desired EEF rotation matrix in world frame (3x3)
+    n_steps:   executed steps (policy.config.n_action_steps)
+    rot_scale: rad per unit action (LIBERO OSC_POSE: 0.5; check your controller's output_max)
+    """
+    R_cur = torch.as_tensor(R_cur, dtype=torch.float32)
+    R_tgt = torch.as_tensor(R_target, dtype=torch.float32)
+
+    def cost(a_norm: torch.Tensor) -> torch.Tensor:
+        a = unnorm(a_norm).float()
+        w = a[:, :n_steps, 3:6] * rot_scale                       # per-step world-frame rotvec
+        R = R_cur.to(a).expand(a.shape[0], 3, 3)
+        for i in range(n_steps):
+            R = rodrigues(w[:, i]) @ R                            # world-frame delta: left-multiply
+        # ||R - R_tgt||_F^2 = 4(1 - cos(angle_error)): smooth, no arccos singularity at 0
+        return weight * (6.0 - 2.0 * torch.einsum("bij,ij->b", R, R_tgt.to(a)))
+
+    return cost
+
+def read_eef_rot(sim_env: Any) -> torch.Tensor:
+    """ Get the orientation of the end effector
+    """
+    robot = sim_env.robots[0]
+    sim = robot.sim
+    site = robot.eef_site_id
+    site = site["right"] if isinstance(site, dict) else site   # robosuite version differences
+    return sim.data.site_xmat[site].reshape(3, 3).copy()
+
+def resolve_body_id(sim_env: Any, place_object: str) -> int:
+    """Find the mujoco body id of an object based on its name in the task
+    """
+    model = sim_env.sim.model._model          # raw mujoco model; see the note on wrappers below
+
+    # Case 1: already a robosuite/LIBERO object instance
+    if hasattr(place_object, "root_body"):
+        return model.body(place_object.root_body).id
+
+    name = str(place_object)
+
+    # Case 2: LIBERO object name, e.g. "akita_black_bowl_1"
+    objs = getattr(sim_env, "objects_dict", {})
+    if name in objs:
+        return model.body(objs[name].root_body).id
+
+    # Case 3: raw MuJoCo body name. LIBERO often suffixes root bodies (e.g. "<name>_main"),
+    # so fall back to a prefix match.
+    try:
+        return model.body(name).id
+    except KeyError:
+        matches = [
+            mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, i)
+            for i in range(model.nbody)
+            if (mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, i) or "").startswith(name)
+        ]
+        raise KeyError(
+            f"No object/body '{name}'. Prefix matches: {matches}. "
+            f"objects_dict keys: {list(objs)}"
+        )
+
+def body_subtree_ids(model: Any, root: int) -> set[int]:
+    """Get all the child ids associated with a body in mujoco
+    """
+    ids = {root}
+    for b in range(model.nbody):
+        p = b
+        while p != 0:
+            if p == root:
+                ids.add(b)
+                break
+            p = model.body_parentid[p]
+    return ids
+
+def object_mesh(model: Any, data: Any, root_body_id: int, frame="body", collision=False) -> trimesh.Geometry:
+    """Merged mesh of an object. frame='body' -> object-local (static, compute once);
+    frame='world' -> at the current sim pose."""
+    bodies = body_subtree_ids(model, root_body_id)
+    parts = []
+    for g in range(model.ngeom):
+        if model.geom_bodyid[g] not in bodies:
+            continue
+        # LIBERO/robosuite: visual geoms are group 1, collision geoms group 0. Pick one set.
+        if (model.geom_group[g] == 0) != collision:
+            continue
+        gtype = model.geom_type[g]
+        if gtype == mujoco.mjtGeom.mjGEOM_MESH:
+            m = model.geom_dataid[g]
+            v0, vn = model.mesh_vertadr[m], model.mesh_vertnum[m]
+            f0, fn = model.mesh_faceadr[m], model.mesh_facenum[m]
+            verts = model.mesh_vert[v0:v0 + vn].copy()
+            faces = model.mesh_face[f0:f0 + fn].copy()
+            tm = trimesh.Trimesh(verts, faces, process=False)
+        elif gtype == mujoco.mjtGeom.mjGEOM_BOX:
+            tm = trimesh.creation.box(extents=2 * model.geom_size[g])
+        elif gtype == mujoco.mjtGeom.mjGEOM_CYLINDER:
+            r, h = model.geom_size[g][:2]
+            tm = trimesh.creation.cylinder(radius=r, height=2 * h)
+        elif gtype == mujoco.mjtGeom.mjGEOM_SPHERE:
+            tm = trimesh.creation.icosphere(radius=model.geom_size[g][0])
+        else:
+            continue  # capsule/ellipsoid/etc: add if your objects use them
+
+        # geom pose in world, from current sim state
+        T = np.eye(4)
+        T[:3, :3] = data.geom_xmat[g].reshape(3, 3)
+        T[:3, 3] = data.geom_xpos[g]
+        if frame == "body":
+            Tb = np.eye(4)
+            Tb[:3, :3] = data.xmat[root_body_id].reshape(3, 3)
+            Tb[:3, 3] = data.xpos[root_body_id]
+            T = np.linalg.inv(Tb) @ T
+        tm.apply_transform(T)
+        parts.append(tm)
+
+    return trimesh.util.concatenate(parts) if parts else None

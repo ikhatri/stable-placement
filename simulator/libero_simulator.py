@@ -48,7 +48,14 @@ from lerobot.sim.integrations.libero import (
 from lerobot.utils.constants import ACTION
 from lerobot.utils.random_utils import set_seed
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Make sure both the simulator package and the project root are importable when this file is
+# executed as a script (``python simulator/libero_simulator.py``).
+_SIMULATOR_DIR = Path(__file__).resolve().parent
+_PROJECT_ROOT = _SIMULATOR_DIR.parent
+for _path in (_SIMULATOR_DIR, _PROJECT_ROOT):
+    _path_str = str(_path)
+    if _path_str not in sys.path:
+        sys.path.insert(0, _path_str)
 from libero_place_criteria import (
     PlaceChecker,
     PlaceCriteria,
@@ -65,6 +72,8 @@ from libero_tasks import (
     prepare_task,
 )
 
+from policy.pi05_stable import CustomPI05Policy, object_mesh, read_eef_rot, make_eef_orientation_cost, Guidance, make_unnorm
+from scipy.spatial.transform import Rotation as Rot
 
 def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Return the ``wxyz`` quaternion product ``a * b`` (``b`` applied first)."""
@@ -258,16 +267,21 @@ def action_to_numpy(
 
 
 def load_policy(
-    checkpoint: str, n_action_steps: int, device: str
-) -> tuple[PreTrainedPolicy, Any, Any]:
-    """Load the policy and its pre/post-processors the same way ``lerobot-eval --policy.path`` does."""
+    checkpoint: str,
+    n_action_steps: int,
+    device: str,
+) -> tuple[CustomPI05Policy, Any, Any]:
+
     policy_cfg = PreTrainedConfig.from_pretrained(checkpoint)
     policy_cfg.pretrained_path = Path(checkpoint)
     policy_cfg.n_action_steps = n_action_steps
     policy_cfg.device = device
-    # The checkpoint's config already declares its features; the env config only has to be LIBERO.
-    policy = make_policy(cfg=policy_cfg, env_cfg=LiberoEnvConfig())
+    policy_cfg.compile_model = False # make sure we don't skip guidance due to compilation
+
+    policy = CustomPI05Policy.from_pretrained(checkpoint, config=policy_cfg)
+    policy.to(device)
     policy.eval()
+
     preprocessor, postprocessor = make_pre_post_processors(
         policy_cfg=policy_cfg,
         pretrained_path=policy_cfg.pretrained_path,
@@ -277,9 +291,7 @@ def load_policy(
         },
     )
     if bind_relative_anchor(policy, preprocessor) is not None:
-        print(
-            "Relative actions enabled: chunk anchor held until the action queue drains"
-        )
+        print("Relative actions enabled: chunk anchor held until the action queue drains")
     return policy, preprocessor, postprocessor
 
 
@@ -323,11 +335,12 @@ def make_libero_env(
 
 def run_episode(
     env: CustomLiberoEnv,
-    policy: PreTrainedPolicy,
+    policy: CustomPI05Policy,
     pipelines: tuple[Any, Any, Any, Any],
     instruction: str,
     seed: int,
     max_steps: int,
+    guidance_scale: float
 ) -> tuple[bool, int, list[np.ndarray], dict[str, Any]]:
     """Roll out one episode; return (success, steps taken, rendered frames, last step's info).
 
@@ -336,6 +349,13 @@ def run_episode(
     env_preprocessor, env_postprocessor, preprocessor, postprocessor = pipelines
     observation, info = env.reset(seed=seed)
     policy.reset()
+    
+    # load the selected object's mesh from the env (also instantiates StabilityGuidance)
+    policy.load_mesh(env)
+    # make a function that does the same thing as the postprocessor
+    # so our actions are in cartesian space
+    unnorm = make_unnorm(postprocessor)
+
     frames = [env.render()]
     step = 0
     for step in range(1, max_steps + 1):
@@ -346,7 +366,25 @@ def run_episode(
         )
         batch["task"] = [instruction]
         batch = preprocessor(env_preprocessor(batch))
-        with torch.inference_mode():
+
+        # 1. Get the transformation matrix from the EE pose to the object pose
+        # print(env.object_pose(policy.obj_id))
+        # 2. Register that with the policy to setup the guidance for this set of actions
+        # Side channel: orientations never touch the batch or the processors.
+        # obj_quat, eef_quat = read_orientations(env, observation)   # yours, see below
+        # target = compute_target_rotvec(obj_quat, eef_quat)         # yours
+        # policy.set_guidance(Guidance(
+        #     cost_fn=make_orientation_cost(unnorm, target, policy.config.n_action_steps),
+        #     scale=guidance_scale,
+        # ))
+        R_target = Rot.from_euler("xyz", [210, 0, 0], degrees=True).as_matrix()
+        R_cur = read_eef_rot(env.sim_env)
+        policy.set_guidance(Guidance(
+            cost_fn=make_eef_orientation_cost(unnorm, R_cur, R_target, policy.config.n_action_steps),
+            scale=guidance_scale,
+        ))
+
+        with torch.no_grad():
             action = transition_to_policy_action(
                 policy_output_to_transition(policy.select_action(batch))
             )
@@ -364,7 +402,7 @@ def run_task(
     name: str,
     spec: TaskSpec,
     prepared: PreparedTask,
-    policy: PreTrainedPolicy,
+    policy: CustomPI05Policy,
     processors: tuple[Any, Any],
     args: argparse.Namespace,
     out_dir: Path,
@@ -402,6 +440,10 @@ def run_task(
         n_action_steps=args.n_action_steps,
         max_steps=max_steps,
     )
+
+    # Tell the policy which object use for guidance
+    policy.register_object(prepared.place_object)
+
     print(
         f"\n=== {name}: {spec.language!r} (place {prepared.place_object} on {prepared.surface})"
     )
@@ -410,7 +452,7 @@ def run_task(
             for episode in range(args.n_episodes):
                 seed = args.seed + episode
                 success, steps, frames, info = run_episode(
-                    env, policy, pipelines, spec.language, seed, max_steps
+                    env, policy, pipelines, spec.language, seed, max_steps, args.guidance_scale
                 )
                 video = None
                 if not args.no_video:
@@ -471,6 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-steps", type=int, help="step limit (default: the suite's LeRobot limit)"
     )
     parser.add_argument("--checkpoint", default="lerobot/pi05_libero_finetuned")
+    parser.add_argument("--guidance_scale", default=0, type=float)
     parser.add_argument(
         "--n-action-steps",
         type=int,
