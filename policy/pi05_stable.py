@@ -68,8 +68,16 @@ class CustomPI05Policy(PI05Policy):
     def load_mesh(self, env: Any):
         sim_env = env.sim_env
         model, data = sim_env.sim.model._model, sim_env.sim.data._data   # raw mujoco handles
-        self.mesh = object_mesh(model, data, resolve_body_id(sim_env, self.obj_id))
+        self.obj_body_id = resolve_body_id(sim_env, self.obj_id)
+        self.mesh = object_mesh(model, data, self.obj_body_id)
         self.stability_guidance = StabilityGuidance(vertices=self.mesh.vertices, faces=self.mesh.faces)
+
+    def setup_contact_check(self, env: Any):
+        sim_env = env.sim_env
+        robot = sim_env.robots[0]
+        model = sim_env.sim.model._model
+        gripper_root = model.body(robot.gripper.root_body).id   # may be {'right': ...} for bimanual; Panda is single
+        self.finger_ids = finger_body_ids(model, gripper_root)
 
     def set_guidance(self, g: Guidance | None):
         self.model.guidance = g
@@ -77,6 +85,28 @@ class CustomPI05Policy(PI05Policy):
     def reset(self):
         super().reset()
         self.model.guidance = None
+
+    def grasp_contacts(self, env, min_force=0.5):
+        """Returns (is_grasped, {finger_body_id: normal_force}) from the current sim state."""
+        sim_env = env.sim_env
+        model, data = sim_env.sim.model._model, sim_env.sim.data._data   # raw mujoco handles
+        obj_bodies = body_subtree_ids(model, self.obj_body_id)
+        finger_ids = set(self.finger_ids)
+        forces = {}
+        f6 = np.zeros(6)
+        for i in range(data.ncon):
+            c = data.contact[i]
+            b1, b2 = model.geom_bodyid[c.geom1], model.geom_bodyid[c.geom2]
+            if b1 in obj_bodies and b2 in finger_ids:
+                finger = b2
+            elif b2 in obj_bodies and b1 in finger_ids:
+                finger = b1
+            else:
+                continue
+            mujoco.mj_contactForce(model, data, i, f6)      # f6[0] = normal force in contact frame
+            forces[finger] = forces.get(finger, 0.0) + abs(f6[0])
+        touching = [f for f, n in forces.items() if n >= min_force]
+        return len(touching) >= 2, forces
 
 def make_unnorm(postprocessor: Any, action_key="action", action_dim=7, eps=1e-8):
     step = next(s for s in postprocessor.steps
@@ -107,27 +137,8 @@ def make_unnorm(postprocessor: Any, action_key="action", action_dim=7, eps=1e-8)
         raise ValueError(f"Unhandled action normalization mode: {mode}")
     return unnorm
 
-# def make_stabilitiy_guidance_fn(stability_guidance: StabilityGuidance, grip_transform: torch.Tensor):
-#     def cost(a_hat):
-#         a = unnorm(a_hat)
 
-@dltyped()
-def rodrigues(w: Annotated[torch.Tensor, FloatTensor["B 3"]]) -> Annotated[torch.Tensor, FloatTensor["B 3 3"]]:
-    """Convert axis-angle [..., 3] to rotation matrix [..., 3, 3].
-    Based on: https://en.wikipedia.org/wiki/Rodrigues%27_rotation_formula. Differentiable and safe at w=0
-    """
-    theta2 = (w * w).sum(-1, keepdim=True) + 1e-12
-    theta = theta2.sqrt()
-    a = (torch.sin(theta) / theta)[..., None]        # [..., 1, 1]
-    b = ((1 - torch.cos(theta)) / theta2)[..., None]
-    z = torch.zeros_like(w[..., 0])
-    K = torch.stack([z, -w[..., 2], w[..., 1],
-                     w[..., 2], z, -w[..., 0],
-                     -w[..., 1], w[..., 0], z], dim=-1).reshape(*w.shape[:-1], 3, 3)
-    I = torch.eye(3, device=w.device, dtype=w.dtype)
-    return I + a * K + b * (K @ K)
-
-def make_eef_orientation_cost(unnorm, R_cur, R_target, n_steps, rot_scale=0.5, weight=1.0):
+def make_orientation_cost(unnorm, R_cur, R_target, n_steps, rot_scale=0.5, weight=1.0):
     """
     unnorm:    differentiable fn, normalized actions [B,H,D] -> env-unit actions [B,H,D]
     R_cur:     current EEF rotation matrix in world frame (3x3)
@@ -149,6 +160,55 @@ def make_eef_orientation_cost(unnorm, R_cur, R_target, n_steps, rot_scale=0.5, w
 
     return cost
 
+def make_stability_guidance_cost(stability_guidance: StabilityGuidance, R_cur, unnorm, n_steps, rot_scale=0.5, weight=1.0):
+    """
+    stability_guidance: StabilityGuidance instance already initialized with obj geometry
+    unnorm:    differentiable fn, normalized actions [B,H,D] -> env-unit actions [B,H,D]
+    R_cur:     current obj rotation matrix in world frame (3x3)
+    n_steps:   executed steps (policy.config.n_action_steps)
+    rot_scale: rad per unit action (LIBERO OSC_POSE: 0.5; check your controller's output_max)
+    """
+    R_cur = torch.as_tensor(R_cur, dtype=torch.float32)
+
+    def cost(a_norm: torch.Tensor) -> torch.Tensor:
+        a = unnorm(a_norm)
+        w = a[:, :n_steps, 3:6] * rot_scale                       # per-step world-frame rotvec
+        R = R_cur.to(a).expand(a.shape[0], 3, 3)
+
+        weight = torch.tensor(0.0)
+        for i in range(n_steps):
+            R = rodrigues(w[:, i]) @ R                            # world-frame delta: left-multiply
+            # print(R.shape)
+            # print(make_transformation_matrix(R).shape)
+            weight += stability_guidance.forward(make_transformation_matrix(R)[0])
+        return -weight
+
+    return cost
+
+@dltyped()
+def rodrigues(w: Annotated[torch.Tensor, FloatTensor["B 3"]]) -> Annotated[torch.Tensor, FloatTensor["B 3 3"]]:
+    """Convert axis-angle [..., 3] to rotation matrix [..., 3, 3].
+    Based on: https://en.wikipedia.org/wiki/Rodrigues%27_rotation_formula. Differentiable and safe at w=0
+    """
+    theta2 = (w * w).sum(-1, keepdim=True) + 1e-12
+    theta = theta2.sqrt()
+    a = (torch.sin(theta) / theta)[..., None]        # [..., 1, 1]
+    b = ((1 - torch.cos(theta)) / theta2)[..., None]
+    z = torch.zeros_like(w[..., 0])
+    K = torch.stack([z, -w[..., 2], w[..., 1],
+                     w[..., 2], z, -w[..., 0],
+                     -w[..., 1], w[..., 0], z], dim=-1).reshape(*w.shape[:-1], 3, 3)
+    I = torch.eye(3, device=w.device, dtype=w.dtype)
+    return I + a * K + b * (K @ K)
+
+@dltyped()
+def make_transformation_matrix(R: Annotated[torch.Tensor, FloatTensor["B 3 3"]]) -> Annotated[torch.Tensor, FloatTensor["B 4 4"]]:
+    """Make a transformation matrix out of a 3x3 rotation matrix
+    """
+    T = torch.eye(4).unsqueeze(0).expand(R.shape[0], -1, -1)  # (N, 4, 4)
+    T[:, :3, :3] = R                                          # fill upper-left
+    return T
+
 def read_eef_rot(sim_env: Any) -> torch.Tensor:
     """ Get the orientation of the end effector
     """
@@ -157,6 +217,11 @@ def read_eef_rot(sim_env: Any) -> torch.Tensor:
     site = robot.eef_site_id
     site = site["right"] if isinstance(site, dict) else site   # robosuite version differences
     return sim.data.site_xmat[site].reshape(3, 3).copy()
+
+def read_obj_rot(sim_env: Any, body_id: int):
+    """ Get the orientation of a body
+    """
+    return sim_env.sim.data._data.xmat[body_id].reshape(3, 3).copy()   # same raw-mujoco handle as before
 
 def resolve_body_id(sim_env: Any, place_object: str) -> int:
     """Find the mujoco body id of an object based on its name in the task
@@ -201,6 +266,15 @@ def body_subtree_ids(model: Any, root: int) -> set[int]:
                 break
             p = model.body_parentid[p]
     return ids
+
+def finger_body_ids(model, gripper_root_id):
+    """Bodies in the gripper subtree whose name contains 'finger'. Print these to confirm for your gripper."""
+    out = []
+    for b in body_subtree_ids(model, gripper_root_id):
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b) or ""
+        if "finger" in name:
+            out.append(b)
+    return out
 
 def object_mesh(model: Any, data: Any, root_body_id: int, frame="body", collision=False) -> trimesh.Geometry:
     """Merged mesh of an object. frame='body' -> object-local (static, compute once);

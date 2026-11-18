@@ -72,7 +72,7 @@ from libero_tasks import (
     prepare_task,
 )
 
-from policy.pi05_stable import CustomPI05Policy, object_mesh, read_eef_rot, make_eef_orientation_cost, Guidance, make_unnorm
+from policy.pi05_stable import CustomPI05Policy, object_mesh, read_eef_rot, read_obj_rot, make_orientation_cost, make_stability_guidance_cost, Guidance, make_unnorm
 from scipy.spatial.transform import Rotation as Rot
 
 def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -206,8 +206,10 @@ class CustomLiberoEnv(LiberoEnv):
 
         obj_bodies = subtree_bodies(model, obj.root_body)
         table_z = collision_points(sim_env, obj_bodies)[:, 2].min()
-        quarter_turn_x = np.array([np.cos(np.pi / 4), np.sin(np.pi / 4), 0.0, 0.0])
-        qpos[3:7] = _quat_mul(quarter_turn_x, upright_quat)
+        # quarter_turn_x = np.array([np.cos(np.pi / 4), np.sin(np.pi / 4), 0.0, 0.0])
+        # qpos[3:7] = _quat_mul(quarter_turn_x, upright_quat)
+        quarter_turn_y = np.array([np.cos(np.pi / 4), 0.0, np.sin(np.pi / 4), 0.0])   # wxyz, +90 deg about world y
+        qpos[3:7] = _quat_mul(quarter_turn_y, upright_quat)
         sim_env.sim.data.set_joint_qpos(joint, qpos)
         sim_env.sim.forward()
         # Lower (or raise) the object so its lowest point rests 2 mm above the table.
@@ -352,6 +354,9 @@ def run_episode(
     
     # load the selected object's mesh from the env (also instantiates StabilityGuidance)
     policy.load_mesh(env)
+    # pre-calculate robot finger ids for contact check
+    policy.setup_contact_check(env)
+
     # make a function that does the same thing as the postprocessor
     # so our actions are in cartesian space
     unnorm = make_unnorm(postprocessor)
@@ -367,22 +372,27 @@ def run_episode(
         batch["task"] = [instruction]
         batch = preprocessor(env_preprocessor(batch))
 
-        # 1. Get the transformation matrix from the EE pose to the object pose
-        # print(env.object_pose(policy.obj_id))
-        # 2. Register that with the policy to setup the guidance for this set of actions
-        # Side channel: orientations never touch the batch or the processors.
-        # obj_quat, eef_quat = read_orientations(env, observation)   # yours, see below
-        # target = compute_target_rotvec(obj_quat, eef_quat)         # yours
-        # policy.set_guidance(Guidance(
-        #     cost_fn=make_orientation_cost(unnorm, target, policy.config.n_action_steps),
-        #     scale=guidance_scale,
-        # ))
-        R_target = Rot.from_euler("xyz", [210, 0, 0], degrees=True).as_matrix()
-        R_cur = read_eef_rot(env.sim_env)
-        policy.set_guidance(Guidance(
-            cost_fn=make_eef_orientation_cost(unnorm, R_cur, R_target, policy.config.n_action_steps),
-            scale=guidance_scale,
-        ))
+
+        grasped, _ = policy.grasp_contacts(env, min_force=0.1)
+        if grasped:
+            policy.set_guidance(None)
+
+            # Example: EE Orientation Guidance
+            # R_target = Rot.from_euler("xyz", [150, 0, 0], degrees=True).as_matrix()
+            # R_cur = read_eef_rot(env.sim_env)
+            # policy.set_guidance(Guidance(
+            #     cost_fn=make_orientation_cost(unnorm, R_cur, R_target, policy.config.n_action_steps),
+            #     scale=guidance_scale,
+            # ))
+
+            # Object Stability Guidance
+            R_cur = read_obj_rot(env.sim_env, policy.obj_body_id)
+            policy.set_guidance(Guidance(
+                cost_fn=make_stability_guidance_cost(policy.stability_guidance, R_cur, unnorm, policy.config.n_action_steps),
+                scale=guidance_scale,
+            ))
+        else:
+            policy.set_guidance(None)
 
         with torch.no_grad():
             action = transition_to_policy_action(
