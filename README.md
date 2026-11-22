@@ -130,7 +130,7 @@ tasks:
     task_id: 1
     object: white_yellow_mug
     surface: flat_stove_1_burner
-    initial_pose: lying              # upright (as LIBERO places it) | lying (rotated 90° about world x)
+    initial_pose: lying              # upright (as LIBERO places it) | lying (rotated 90° about world y) | tilted (see below)
     require_upright: true
     language: put the yellow and white mug on the stove
 ```
@@ -160,6 +160,26 @@ A task can also use a scene of our own instead of `suite`/`task_id`: `scene: <na
 - **Env settings:** the env is built from libero_10 task 4 before the scene's file replaces it, so scene tasks get its 520-step limit.
 - **Not seen in training:** π0.5 was trained on the stock scenes, and a living-room table with a stove is not one of them.
 
+#### Tilted starts and the mold (optional)
+
+By default an object starts as LIBERO places it (`initial_pose: upright`). To start it at an angle, set `initial_pose: tilted` and give the angles in `tilt_euler`. Add `mold: true` to hold it there:
+
+```yaml
+  table_mug_tilted:
+    scene: target_table
+    object: white_yellow_mug
+    surface: living_room_table_target_region
+    initial_pose: tilted
+    tilt_euler: [300, 0, 0]          # degrees about world x, then y, then z
+    mold: true                       # optional: hold it in a mold; omit to let it fall
+    language: take the yellow and white mug from its mold and put it on the green target
+```
+
+- **`tilt_euler`:** three angles in degrees, each about a fixed world axis: first x, then y, then z. They are applied to the object's upright pose and turn it about its own origin (not its centre). The object is then moved straight up or down to sit just above the table. Required with `tilted` and not allowed otherwise.
+- **`mold` (default `false`):** only for `tilted`.
+  - Without it, the object is set down tilted and let go. It falls or settles during LIBERO's settling steps, so the episode starts from wherever it lands, not at the angle you asked for.
+  - With it, a fixed height-field cradle is built under the object at each reset, shaped to the underside of the object's tilted convex hull. The cradle only covers the bottom third of the tilted object's height (`MOLD_HEIGHT_FRACTION`), so the gripper can still reach its sides.
+
 #### Objects
 
 `object` is either a LIBERO object category or a mesh file:
@@ -179,6 +199,7 @@ A task can also use a scene of our own instead of `suite`/`task_id`: `scene: <na
 | [`simulator/libero_place_criteria.py`](simulator/libero_place_criteria.py) | the place success check and its thresholds |
 | [`simulator/libero_tasks.py`](simulator/libero_tasks.py) | loading `tasks.yaml`, building task files, object swapping |
 | [`simulator/libero_objects.py`](simulator/libero_objects.py) | registers meshes from `simulator/meshes/` as LIBERO objects |
+| [`simulator/tilt_mold.py`](simulator/tilt_mold.py) | the mold for tilted starts (`mold: true`) |
 
 > **Note:** the project is pinned to robosuite 1.4.0 to match LIBERO. `simulator/simulator.py` was written against robosuite 1.5 and may not run unchanged.
 
