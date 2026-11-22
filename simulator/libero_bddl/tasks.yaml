@@ -9,7 +9,9 @@
 #   language:        instruction given to the policy (required)
 #   suite, task_id:  the stock LIBERO task whose scene is used (list a suite: libero_simulator.py --list-suite libero_goal)
 #   scene:           ... or a scene of our own: simulator/libero_bddl/scenes/<scene>.bddl
-#                    (stove_table: living-room table with a flat stove and the target object only, no distractors)
+#                    (stove_table: living-room table with a flat stove and the target object only, no distractors;
+#                     target_table: the same with LIBERO's green target region drawn where the stove was,
+#                     placed on with surface: living_room_table_target_region, i.e. on the table inside it)
 #   object:          LIBERO object category (e.g. white_bowl) or mesh file in simulator/meshes/ (e.g. icosahedron.obj).
 #                    Stock scene: replaces the manipulated object (omit to keep it). Own scene: the target object (required).
 #   mesh_size:       largest extent of a mesh object in metres (default 0.06)
@@ -147,38 +149,36 @@ tasks:
 
   # --- Tilted start: the object rests in a mold shaped to its tilted convex hull ---------------
   table_mug_tilted:
-    scene: stove_table
+    scene: target_table
     object: white_yellow_mug
-    surface: flat_stove_1_burner
+    surface: living_room_table_target_region
     initial_pose: tilted
     tilt_euler: [300, 0, 0]
     mold: true
-    require_upright: true
-    language: take the yellow and white mug from its mold and put it on the stove
+    language: take the yellow and white mug from its mold and put it on the green target
 
   table_icosahedron_tilted:
-    scene: stove_table
+    scene: target_table
     object: icosahedron.obj
-    surface: flat_stove_1_burner
+    surface: living_room_table_target_region
     initial_pose: tilted
     tilt_euler: [20, 35, 0]
     mold: true
-    language: take the icosahedron from its mold and put it on the stove
+    language: take the icosahedron from its mold and put it on the green target
 
   # --- Tilted start, no mold: the object is set down tilted and let go (it may tip or roll) ----
   table_mug_tilted_free:
-    scene: stove_table
+    scene: target_table
     object: white_yellow_mug
-    surface: flat_stove_1_burner
+    surface: living_room_table_target_region
     initial_pose: tilted
     tilt_euler: [300, 0, 0]
-    require_upright: true
-    language: put the yellow and white mug on the stove
+    language: put the yellow and white mug on the green target
 
   table_icosahedron_tilted_free:
-    scene: stove_table
+    scene: target_table
     object: icosahedron.obj
-    surface: flat_stove_1_burner
+    surface: living_room_table_target_region
     initial_pose: tilted
     tilt_euler: [20, 35, 0]
-    language: put the icosahedron on the stove
+    language: put the icosahedron on the green target

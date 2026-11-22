@@ -52,8 +52,9 @@ class TaskSpec:
             of our own it is the target object (required).
         mesh_size: Largest extent of a mesh object in metres.
         replace: Instance to replace in a stock scene (default: the task's manipulated object).
-        surface: Object instance or body to place on. In a stock scene it defaults to the target of
-            the task's BDDL goal (``plate_1``, ``basket_1``, ...); a scene task must set it.
+        surface: Object instance, body or BDDL region site to place on (see
+            :class:`libero_place_criteria.PlaceCriteria`). In a stock scene it defaults to the target
+            of the task's BDDL goal (``plate_1``, ``basket_1``, ...); a scene task must set it.
         initial_pose: ``"upright"`` (as LIBERO places it), ``"lying"`` (rotated 90° about world y)
             or ``"tilted"`` (rotated by ``tilt_euler``).
         tilt_euler: For ``"tilted"``: extrinsic x, y, z Euler angles in degrees, each about a world

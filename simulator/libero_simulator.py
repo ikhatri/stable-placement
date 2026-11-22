@@ -109,6 +109,8 @@ class CustomLiberoEnv(LiberoEnv):
 
     On top of that the env
 
+    * lifts a target region drawn on the table (a BDDL region with ``:rgba``, used as the place
+      ``surface``) onto the table's visible top, where LIBERO leaves it buried in some tables,
     * starts ``place_object`` in ``initial_pose``: ``"upright"`` as LIBERO places it, ``"lying"``
       (rotated 90 degrees about world y and lowered onto the table), or ``"tilted"`` (rotated by
       the ``tilt_euler`` angles, then held by the ``mold`` fixture shaped under it if there is one,
@@ -182,6 +184,7 @@ class CustomLiberoEnv(LiberoEnv):
             self.sim_env.sim.model.opt.enableflags |= int(
                 mujoco.mjtEnableBit.mjENBL_MULTICCD
             )
+        self._lay_region_on_table()
         self.place_checker.reset(up_axis=self._set_initial_pose())
         for _ in range(self.num_steps_wait):
             raw_obs, _, _, _ = self._env.step(get_libero_dummy_action())
@@ -203,6 +206,32 @@ class CustomLiberoEnv(LiberoEnv):
         # LIBERO's own `done` is its BDDL goal check (bddl_base_domain.step), so it must not end the
         # episode; only the place check does. The step limit is the rollout loop's.
         return observation, reward, success, truncated, info
+
+    def _lay_region_on_table(self) -> None:
+        """Make the target region, if the place surface is one, a thin patch on the visible table top.
+
+        LIBERO draws a region with ``:rgba`` as a 14 mm thick box site at a fixed height, which in the
+        living-room table is below the visible top. Sites never collide, so this only changes looks.
+        """
+        model, data = self.sim_env.sim.model, self.sim_env.sim.data
+        site = mujoco.mj_name2id(
+            model._model, mujoco.mjtObj.mjOBJ_SITE, self.place_checker.criteria.surface
+        )
+        if site < 0:
+            return
+        table_bodies = subtree_bodies(model, arena_body(self.sim_env))
+        top = surface_height_below(
+            self.sim_env, data.site_xpos[site][:2], table_bodies, visual=True
+        )
+        half_thickness = 0.001
+        model.site_size[site][2] = half_thickness
+        # site_pos is in the parent body's frame; move the centre to `top` along world z.
+        lift = top + half_thickness / 2 - data.site_xpos[site][2]
+        parent = model.site_bodyid[site]
+        model.site_pos[site] += data.body_xmat[parent].reshape(3, 3).T @ np.array(
+            [0.0, 0.0, lift]
+        )
+        self.sim_env.sim.forward()
 
     def _set_initial_pose(self) -> np.ndarray:
         """Lay the place object down or tilt it if asked; return its up axis in its own body frame.

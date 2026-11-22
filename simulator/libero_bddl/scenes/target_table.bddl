@@ -1,0 +1,48 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language $language)
+    (:regions
+;     Where the stove's burner sits on average in stove_table (LIBERO moves the stove by up to
+;     +-2.5 cm per reset): 19 x 19 cm centred at (-0.12, 0.20).
+      (target_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.215 0.105 -0.025 0.295)
+            )
+          )
+          (:rgba (0.1 0.7 0.2 1))
+      )
+      (object_init_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 -0.125 -0.025 -0.075)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+    )
+
+  (:fixtures
+    living_room_table - living_room_table
+  )
+
+  (:objects
+    $instance - $category
+  )
+
+  (:obj_of_interest
+    $instance
+  )
+
+  (:init
+    (On $instance living_room_table_object_init_region)
+  )
+
+  (:goal
+    (And (On $instance living_room_table_target_region))
+  )
+
+)
