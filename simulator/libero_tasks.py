@@ -24,6 +24,7 @@ import yaml
 from libero.libero import benchmark, get_libero_path
 from libero.libero.envs.bddl_utils import robosuite_parse_problem
 from libero_objects import fit_mesh_scale, register_mesh_object
+from tilt_mold import MOLD_INSTANCE, add_fixture_to_bddl, register_tilt_mold
 
 BDDL_DIR = Path(__file__).resolve().parent / "libero_bddl"
 TASKS_FILE = BDDL_DIR / "tasks.yaml"
@@ -32,7 +33,7 @@ SCENES_DIR = BDDL_DIR / "scenes"
 # before the scene's BDDL file replaces the task.
 SCENE_ENV_TASK = ("libero_10", 4)
 MESH_SUFFIXES = (".obj", ".stl")
-INITIAL_POSES = ("upright", "lying")
+INITIAL_POSES = ("upright", "lying", "tilted")
 # Fixture categories that are the scene's table or floor rather than a receptacle.
 ARENA_FIXTURES = ("table", "kitchen_table", "living_room_table", "study_table", "floor")
 
@@ -53,7 +54,12 @@ class TaskSpec:
         replace: Instance to replace in a stock scene (default: the task's manipulated object).
         surface: Object instance or body to place on. In a stock scene it defaults to the target of
             the task's BDDL goal (``plate_1``, ``basket_1``, ...); a scene task must set it.
-        initial_pose: ``"upright"`` (as LIBERO places it) or ``"lying"`` (rotated 90° about world x).
+        initial_pose: ``"upright"`` (as LIBERO places it), ``"lying"`` (rotated 90° about world y)
+            or ``"tilted"`` (rotated by ``tilt_euler``).
+        tilt_euler: For ``"tilted"``: extrinsic x, y, z Euler angles in degrees, each about a world
+            axis, applied to the upright pose.
+        mold: For ``"tilted"``: hold the object in a mold shaped to its tilted convex hull (see
+            :mod:`tilt_mold`). Without one the tilted object is set on the table and let go.
         require_upright: Whether the object must end upright.
     """
 
@@ -66,6 +72,8 @@ class TaskSpec:
     replace: str | None = None
     surface: str | None = None
     initial_pose: str = "upright"
+    tilt_euler: tuple[float, float, float] | None = None
+    mold: bool = False
     require_upright: bool = False
 
     def __post_init__(self) -> None:
@@ -77,6 +85,19 @@ class TaskSpec:
         if self.initial_pose not in INITIAL_POSES:
             raise ValueError(
                 f"initial_pose must be one of {INITIAL_POSES}, got {self.initial_pose!r}"
+            )
+        if (self.initial_pose == "tilted") != (self.tilt_euler is not None):
+            raise ValueError(
+                "tilt_euler is required with initial_pose: tilted, and only then"
+            )
+        if self.mold and self.initial_pose != "tilted":
+            raise ValueError("mold is only for initial_pose: tilted")
+        if self.tilt_euler is not None:
+            if len(self.tilt_euler) != 3:
+                raise ValueError(f"tilt_euler needs 3 angles, got {self.tilt_euler!r}")
+            # YAML gives a list; keep a tuple so the spec stays hashable.
+            object.__setattr__(
+                self, "tilt_euler", tuple(float(a) for a in self.tilt_euler)
             )
 
     @property
@@ -98,6 +119,7 @@ class PreparedTask:
         place_object: Instance name of the object to place.
         surface: Object instance or body to place it on.
         mesh_scale: Scale of a mesh object, or ``None``.
+        mold: Instance name of the tilt mold fixture, or ``None`` if the task has no mold.
     """
 
     suite: str
@@ -108,6 +130,7 @@ class PreparedTask:
     place_object: str
     surface: str
     mesh_scale: float | None
+    mold: str | None = None
 
 
 def load_tasks(path: Path = TASKS_FILE) -> dict[str, TaskSpec]:
@@ -144,13 +167,18 @@ def list_suite(suite: str) -> list[str]:
 
 
 def prepare_task(task: TaskSpec) -> PreparedTask:
-    """Build what the env needs for ``task``, registering a mesh object first if it uses one."""
+    """Build what the env needs for ``task``.
+
+    Registers a mesh object first if the task uses one, and if the task asks for a mold registers
+    the tilt mold and adds it to the task's BDDL as a fixture.
+    """
     category, mesh_scale = None, None
     if task.is_mesh:
         mesh_scale = fit_mesh_scale(task.object, task.mesh_size)
         category = register_mesh_object(task.object, mesh_scale)
     elif task.object is not None:
         category = task.object
+    mold = MOLD_INSTANCE if task.mold else None
 
     if task.scene is not None:
         instance = f"{category}_1"
@@ -161,6 +189,8 @@ def prepare_task(task: TaskSpec) -> PreparedTask:
             instance=instance,
             category=category,
         )
+        if mold is not None:
+            bddl_text = add_fixture_to_bddl(bddl_text, mold, register_tilt_mold())
         return PreparedTask(
             *SCENE_ENV_TASK,
             bddl_text,
@@ -169,6 +199,7 @@ def prepare_task(task: TaskSpec) -> PreparedTask:
             place_object=instance,
             surface=task.surface,
             mesh_scale=mesh_scale,
+            mold=mold,
         )
 
     bddl_file, original_language = stock_task(task.suite, task.task_id)
@@ -180,15 +211,23 @@ def prepare_task(task: TaskSpec) -> PreparedTask:
         bddl_text, instance = swap_object_in_bddl(
             Path(bddl_file).read_text(), instance, category, task.language
         )
+    # The mold has no joint, so it leaves the state vector (qpos, qvel) unchanged and the recorded
+    # initial states of an otherwise unchanged stock scene still apply.
+    init_states = bddl_text is None
+    if mold is not None:
+        bddl_text = add_fixture_to_bddl(
+            bddl_text or Path(bddl_file).read_text(), mold, register_tilt_mold()
+        )
     return PreparedTask(
         task.suite,
         task.task_id,
         bddl_text,
-        init_states=bddl_text is None,
+        init_states=init_states,
         original_language=original_language,
         place_object=instance,
         surface=surface,
         mesh_scale=mesh_scale,
+        mold=mold,
     )
 
 

@@ -33,7 +33,7 @@ from lerobot.configs.policies import PreTrainedConfig
 from lerobot.envs import make_env_pre_post_processors
 from lerobot.envs.configs import LiberoEnvConfig
 from lerobot.envs.utils import prepare_canonical_observation
-from lerobot.policies import PreTrainedPolicy, make_policy, make_pre_post_processors
+from lerobot.policies import make_pre_post_processors
 from lerobot.processor import (
     bind_relative_anchor,
     policy_output_to_transition,
@@ -59,8 +59,10 @@ for _path in (_SIMULATOR_DIR, _PROJECT_ROOT):
 from libero_place_criteria import (
     PlaceChecker,
     PlaceCriteria,
+    arena_body,
     collision_points,
     subtree_bodies,
+    surface_height_below,
 )
 from libero_tasks import (
     TASKS_FILE,
@@ -71,9 +73,16 @@ from libero_tasks import (
     load_tasks,
     prepare_task,
 )
+from tilt_mold import MOLD_GAP, MOLD_LIFT, euler_to_quat, fit_mold
 
-from policy.pi05_stable import CustomPI05Policy, object_mesh, read_eef_rot, read_obj_rot, make_orientation_cost, make_stability_guidance_cost, Guidance, make_unnorm
-from scipy.spatial.transform import Rotation as Rot
+from policy.pi05_stable import (
+    CustomPI05Policy,
+    Guidance,
+    make_stability_guidance_cost,
+    make_unnorm,
+    read_obj_rot,
+)
+
 
 def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Return the ``wxyz`` quaternion product ``a * b`` (``b`` applied first)."""
@@ -100,8 +109,10 @@ class CustomLiberoEnv(LiberoEnv):
 
     On top of that the env
 
-    * starts ``place_object`` in ``initial_pose`` (``"upright"`` as LIBERO places it, or ``"lying"``:
-      rotated 90 degrees about world x and lowered onto the table),
+    * starts ``place_object`` in ``initial_pose``: ``"upright"`` as LIBERO places it, ``"lying"``
+      (rotated 90 degrees about world y and lowered onto the table), or ``"tilted"`` (rotated by
+      the ``tilt_euler`` angles, then held by the ``mold`` fixture shaped under it if there is one,
+      see :mod:`tilt_mold`, or else lowered onto the table and let go),
     * reports ``info["is_success"]`` only once the object is *placed*, as judged by
       ``libero_place_criteria.PlaceChecker``, keeping LIBERO's own goal check in
       ``info["bddl_success"]``, and
@@ -118,6 +129,8 @@ class CustomLiberoEnv(LiberoEnv):
         bddl_file: str | None = None,
         instruction: str | None = None,
         initial_pose: str = "upright",
+        tilt_euler: tuple[float, float, float] | None = None,
+        mold: str | None = None,
         multiccd: bool = False,
         **kwargs: Any,
     ):
@@ -126,8 +139,14 @@ class CustomLiberoEnv(LiberoEnv):
             self._task_bddl_file = bddl_file
         if instruction is not None:
             self.task_description = instruction
+        if initial_pose == "tilted" and tilt_euler is None:
+            raise ValueError("initial_pose 'tilted' needs tilt_euler")
+        if mold is not None and initial_pose != "tilted":
+            raise ValueError("a mold is only for initial_pose 'tilted'")
         self.place_object = place_object
         self.initial_pose = initial_pose
+        self.tilt_euler = tilt_euler
+        self.mold = mold
         self.multiccd = multiccd
         self.place_checker = PlaceChecker(place_object, place_criteria)
 
@@ -186,9 +205,11 @@ class CustomLiberoEnv(LiberoEnv):
         return observation, reward, success, truncated, info
 
     def _set_initial_pose(self) -> np.ndarray:
-        """Lay the place object down if asked; return its up axis in its own body frame.
+        """Lay the place object down or tilt it if asked; return its up axis in its own body frame.
 
-        The up axis is world z in the pose LIBERO placed the object in (upright).
+        The up axis is world z in the pose LIBERO placed the object in (upright). A rotated object
+        is either fitted into the mold (if the env has one) or set with its lowest point 2 mm above
+        the table, from where it falls or settles during LIBERO's settling steps.
         """
         sim_env = self.sim_env
         obj = sim_env.get_object(self.place_object)
@@ -199,24 +220,51 @@ class CustomLiberoEnv(LiberoEnv):
             if model.jnt_type[model.joint_name2id(j)] == mujoco.mjtJoint.mjJNT_FREE
         )
         qpos = np.array(sim_env.sim.data.get_joint_qpos(joint), dtype=np.float64)
-        upright_quat = qpos[3:7]
+        upright_quat = qpos[3:7].copy()
         up_axis = _quat_to_mat(upright_quat).T @ np.array([0.0, 0.0, 1.0])
         if self.initial_pose == "upright":
             return up_axis
 
         obj_bodies = subtree_bodies(model, obj.root_body)
-        table_z = collision_points(sim_env, obj_bodies)[:, 2].min()
-        # quarter_turn_x = np.array([np.cos(np.pi / 4), np.sin(np.pi / 4), 0.0, 0.0])
-        # qpos[3:7] = _quat_mul(quarter_turn_x, upright_quat)
-        quarter_turn_y = np.array([np.cos(np.pi / 4), 0.0, np.sin(np.pi / 4), 0.0])   # wxyz, +90 deg about world y
-        qpos[3:7] = _quat_mul(quarter_turn_y, upright_quat)
+        # The table top straight below the object. Not the object's lowest point: LIBERO spawns
+        # objects above the table (or, for some meshes, partly inside it) and lets them settle.
+        points = collision_points(sim_env, obj_bodies)
+        center = (points[:, :2].min(axis=0) + points[:, :2].max(axis=0)) / 2.0
+        table_bodies = subtree_bodies(model, arena_body(sim_env))
+        table_z = surface_height_below(sim_env, center, table_bodies)
+        if self.initial_pose == "tilted":
+            rotation = euler_to_quat(self.tilt_euler)
+        else:  # lying: +90 deg about world y (wxyz)
+            rotation = np.array([np.cos(np.pi / 4), 0.0, np.sin(np.pi / 4), 0.0])
+        qpos[3:7] = _quat_mul(rotation, upright_quat)
         sim_env.sim.data.set_joint_qpos(joint, qpos)
         sim_env.sim.forward()
-        # Lower (or raise) the object so its lowest point rests 2 mm above the table.
-        qpos[2] += table_z + 0.002 - collision_points(sim_env, obj_bodies)[:, 2].min()
+
+        # Raise (or lower) the object so its lowest point sits `clearance` above the table.
+        clearance = MOLD_LIFT + MOLD_GAP if self.mold is not None else 0.002
+        qpos[2] += (
+            table_z + clearance - collision_points(sim_env, obj_bodies)[:, 2].min()
+        )
         sim_env.sim.data.set_joint_qpos(joint, qpos)
         sim_env.sim.data.qvel[:] = 0.0
         sim_env.sim.forward()
+
+        if self.mold is not None:
+            # The mold's top is the lower envelope of the object's convex hull, MOLD_GAP below it.
+            # Its flat part goes under whichever of the table's collision and visible tops is lower,
+            # so it neither shows nor props anything up.
+            floor_z = min(
+                table_z,
+                surface_height_below(sim_env, center, table_bodies, visual=True),
+            )
+            mold = sim_env.get_object(self.mold)
+            fit_mold(
+                sim_env,
+                mold.root_body,
+                subtree_bodies(model, mold.root_body),
+                collision_points(sim_env, obj_bodies),
+                floor_z,
+            )
         return up_axis
 
 
@@ -278,7 +326,9 @@ def load_policy(
     policy_cfg.pretrained_path = Path(checkpoint)
     policy_cfg.n_action_steps = n_action_steps
     policy_cfg.device = device
-    policy_cfg.compile_model = False # make sure we don't skip guidance due to compilation
+    policy_cfg.compile_model = (
+        False  # make sure we don't skip guidance due to compilation
+    )
 
     policy = CustomPI05Policy.from_pretrained(checkpoint, config=policy_cfg)
     policy.to(device)
@@ -293,7 +343,9 @@ def load_policy(
         },
     )
     if bind_relative_anchor(policy, preprocessor) is not None:
-        print("Relative actions enabled: chunk anchor held until the action queue drains")
+        print(
+            "Relative actions enabled: chunk anchor held until the action queue drains"
+        )
     return policy, preprocessor, postprocessor
 
 
@@ -319,7 +371,10 @@ def make_libero_env(
         bddl_file=bddl_file,
         instruction=spec.language,
         initial_pose=spec.initial_pose,
-        multiccd=spec.is_mesh,
+        tilt_euler=spec.tilt_euler,
+        mold=prepared.mold,
+        # Several contact points per pair: a mesh on a face, or any object in its mold, holds still.
+        multiccd=spec.is_mesh or prepared.mold is not None,
         task_suite=get_suite(prepared.suite),
         task_id=prepared.task_id,
         task_suite_name=prepared.suite,
@@ -342,7 +397,7 @@ def run_episode(
     instruction: str,
     seed: int,
     max_steps: int,
-    guidance_scale: float
+    guidance_scale: float,
 ) -> tuple[bool, int, list[np.ndarray], dict[str, Any]]:
     """Roll out one episode; return (success, steps taken, rendered frames, last step's info).
 
@@ -351,7 +406,7 @@ def run_episode(
     env_preprocessor, env_postprocessor, preprocessor, postprocessor = pipelines
     observation, info = env.reset(seed=seed)
     policy.reset()
-    
+
     # load the selected object's mesh from the env (also instantiates StabilityGuidance)
     policy.load_mesh(env)
     # pre-calculate robot finger ids for contact check
@@ -372,7 +427,6 @@ def run_episode(
         batch["task"] = [instruction]
         batch = preprocessor(env_preprocessor(batch))
 
-
         grasped, _ = policy.grasp_contacts(env, min_force=0.1)
         if grasped:
             policy.set_guidance(None)
@@ -387,10 +441,17 @@ def run_episode(
 
             # Object Stability Guidance
             R_cur = read_obj_rot(env.sim_env, policy.obj_body_id)
-            policy.set_guidance(Guidance(
-                cost_fn=make_stability_guidance_cost(policy.stability_guidance, R_cur, unnorm, policy.config.n_action_steps),
-                scale=guidance_scale,
-            ))
+            policy.set_guidance(
+                Guidance(
+                    cost_fn=make_stability_guidance_cost(
+                        policy.stability_guidance,
+                        R_cur,
+                        unnorm,
+                        policy.config.n_action_steps,
+                    ),
+                    scale=guidance_scale,
+                )
+            )
         else:
             policy.set_guidance(None)
 
@@ -462,7 +523,13 @@ def run_task(
             for episode in range(args.n_episodes):
                 seed = args.seed + episode
                 success, steps, frames, info = run_episode(
-                    env, policy, pipelines, spec.language, seed, max_steps, args.guidance_scale
+                    env,
+                    policy,
+                    pipelines,
+                    spec.language,
+                    seed,
+                    max_steps,
+                    args.guidance_scale,
                 )
                 video = None
                 if not args.no_video:

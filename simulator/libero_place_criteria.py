@@ -140,6 +140,35 @@ def collision_points(sim_env: Any, bodies: set[int]) -> np.ndarray:
     return np.concatenate(points)
 
 
+def surface_height_below(
+    sim_env: Any, xy: np.ndarray, bodies: set[int], visual: bool = False
+) -> float:
+    """Return the height of the first surface of ``bodies`` straight below ``xy``.
+
+    Casts a ray down from high above, through anything that is not one of ``bodies`` (the robot,
+    the object itself, a mold), and returns where it first meets one of ``bodies``. It hits the
+    collision geoms (group 0), or with ``visual=True`` the visual meshes (group 1); the two can
+    differ, e.g. LIBERO's living-room table looks 1.2 cm lower than it collides.
+
+    Raises:
+        ValueError: If the ray meets none of ``bodies``.
+    """
+    model, data = sim_env.sim.model._model, sim_env.sim.data._data
+    point = np.array([xy[0], xy[1], 10.0], dtype=np.float64)
+    down = np.array([0.0, 0.0, -1.0])
+    group = np.zeros(6, dtype=np.uint8)
+    group[1 if visual else 0] = 1
+    geom = np.zeros(1, dtype=np.int32)
+    while True:
+        dist = mujoco.mj_ray(model, data, point, down, group, 1, -1, geom)
+        if dist < 0:
+            raise ValueError(f"No surface of bodies {sorted(bodies)} below {xy}")
+        point[2] -= dist
+        if model.geom_bodyid[geom[0]] in bodies:
+            return float(point[2])
+        point[2] -= 1e-6  # continue just past what was hit
+
+
 class PlaceChecker:
     """Tracks, step by step, whether one object has been placed according to :class:`PlaceCriteria`."""
 

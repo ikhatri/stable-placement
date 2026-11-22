@@ -16,7 +16,12 @@
 #   replace:         stock scene only: instance to replace (default: the task's manipulated object)
 #   surface:         object instance (e.g. plate_1) or body to place on.
 #                    Stock scene: defaults to the target of the task's goal. Own scene: required.
-#   initial_pose:    upright (as LIBERO places it; a mesh as authored, +z up) | lying (rotated 90 deg about world x)
+#   initial_pose:    upright (as LIBERO places it; a mesh as authored, +z up) | lying (rotated 90 deg about world y)
+#                    | tilted (rotated by tilt_euler)
+#   tilt_euler:      tilted only: [x, y, z] Euler angles in degrees, each about a fixed world axis
+#                    (x first, then y, then z), applied to the upright pose
+#   mold:            tilted only: true holds the object in a height-field mold shaped to its tilted
+#                    convex hull; false (default) sets it tilted on the table and lets it go
 #   require_upright: whether the object must end upright (default false)
 
 tasks:
@@ -138,4 +143,42 @@ tasks:
     scene: stove_table
     object: icosahedron.obj
     surface: flat_stove_1_burner
+    language: put the icosahedron on the stove
+
+  # --- Tilted start: the object rests in a mold shaped to its tilted convex hull ---------------
+  table_mug_tilted:
+    scene: stove_table
+    object: white_yellow_mug
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler: [300, 0, 0]
+    mold: true
+    require_upright: true
+    language: take the yellow and white mug from its mold and put it on the stove
+
+  table_icosahedron_tilted:
+    scene: stove_table
+    object: icosahedron.obj
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler: [20, 35, 0]
+    mold: true
+    language: take the icosahedron from its mold and put it on the stove
+
+  # --- Tilted start, no mold: the object is set down tilted and let go (it may tip or roll) ----
+  table_mug_tilted_free:
+    scene: stove_table
+    object: white_yellow_mug
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler: [300, 0, 0]
+    require_upright: true
+    language: put the yellow and white mug on the stove
+
+  table_icosahedron_tilted_free:
+    scene: stove_table
+    object: icosahedron.obj
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler: [20, 35, 0]
     language: put the icosahedron on the stove
