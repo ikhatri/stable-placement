@@ -155,7 +155,7 @@ tasks:
     initial_pose: tilted
     tilt_euler: [45, 0, 0]
     mold: true
-    language: take the yellow and white mug from its mold and put it on the stove
+    language: put the yellow and white mug on the stove
 
   table_salad_dressing_tilted:
     scene: stove_table
@@ -164,7 +164,7 @@ tasks:
     initial_pose: tilted
     tilt_euler: [45, 0, 0]
     mold: true
-    language: take the salad dressing from its mold and put it on the stove
+    language: put the salad dressing on the stove
 
   table_moka_pot_tilted:
     scene: stove_table
@@ -173,7 +173,7 @@ tasks:
     initial_pose: tilted
     tilt_euler: [90, 0, 0]
     mold: true
-    language: take the moka pot from its mold and put it on the stove
+    language: put the moka pot on the stove
 
   table_icosahedron_tilted:
     scene: target_table
@@ -182,7 +182,16 @@ tasks:
     initial_pose: tilted
     tilt_euler: [20, 35, 0]
     mold: true
-    language: take the icosahedron from its mold and put it on the green target
+    language: put the icosahedron on the green target
+
+  table_salad_dressing_tilted_target:
+    scene: target_table
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler: [45, 0, 0]
+    mold: true
+    language: put the salad dressing on the green target
 
   # --- Tilted start, no mold: the object is set down tilted and let go (it may tip or roll) ----
   table_mug_tilted_free:
