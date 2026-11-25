@@ -149,13 +149,31 @@ tasks:
 
   # --- Tilted start: the object rests in a mold shaped to its tilted convex hull ---------------
   table_mug_tilted:
-    scene: target_table
+    scene: stove_table
     object: white_yellow_mug
-    surface: living_room_table_target_region
+    surface: flat_stove_1_burner
     initial_pose: tilted
-    tilt_euler: [300, 0, 0]
+    tilt_euler: [45, 0, 0]
     mold: true
-    language: take the yellow and white mug from its mold and put it on the green target
+    language: take the yellow and white mug from its mold and put it on the stove
+
+  table_salad_dressing_tilted:
+    scene: stove_table
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler: [45, 0, 0]
+    mold: true
+    language: take the salad dressing from its mold and put it on the stove
+
+  table_moka_pot_tilted:
+    scene: stove_table
+    object: moka_pot
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler: [90, 0, 0]
+    mold: true
+    language: take the moka pot from its mold and put it on the stove
 
   table_icosahedron_tilted:
     scene: target_table

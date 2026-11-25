@@ -63,6 +63,7 @@ from libero_place_criteria import (
     collision_points,
     subtree_bodies,
     surface_height_below,
+    touching,
 )
 from libero_tasks import (
     TASKS_FILE,
@@ -419,6 +420,82 @@ def make_libero_env(
     return env, env_cfg
 
 
+class GraspDetector:
+    """Decide, step by step, whether the robot is holding the place object up off its support.
+
+    The object counts as held once, for ``hold_steps`` control steps in a row, both
+
+    * at least two fingers press on it with at least ``min_force`` N each
+      (:meth:`grasp_contacts`), and
+    * it touches nothing but the robot: not the table, the mold, the stove or anything else.
+
+    Finger contact alone fires as soon as the fingers close on an object that is still in its mold
+    or on the table, so guidance would start rotating it before it is picked up.
+    """
+
+    def __init__(
+        self,
+        env: "CustomLiberoEnv",
+        obj_body_id: int,
+        finger_ids: list[int],
+        min_force: float = 0.1,
+        hold_steps: int = 3,
+    ) -> None:
+        """Collect the object's bodies, the finger bodies and everything that could support it.
+
+        ``finger_ids`` are the gripper's finger bodies (``policy.finger_ids``, set by
+        ``policy.setup_contact_check``). Build one per episode, after ``env.reset``: a hard reset
+        rebuilds the MuJoCo model.
+        """
+        sim_env = env.sim_env
+        model = sim_env.sim.model
+        self.sim_env = sim_env
+        self.min_force, self.hold_steps = min_force, hold_steps
+        self.obj_bodies = subtree_bodies(model, model.body_id2name(obj_body_id))
+        self.finger_bodies = set(finger_ids)
+        robot_bodies: set[int] = set()
+        for robot in sim_env.robots:
+            robot_bodies |= subtree_bodies(model, robot.robot_model.root_body)
+        # World body 0 stays in: the floor and other static geoms hang off it.
+        self.support_bodies = set(range(model.nbody)) - self.obj_bodies - robot_bodies
+        self.streak = 0
+
+    def grasp_contacts(self) -> tuple[bool, dict[int, float]]:
+        """Return whether two or more fingers press the object, and each finger's normal force.
+
+        A finger's force (N) is the sum of the normal forces of its contacts with the object; it
+        presses the object when that sum is at least ``min_force``.
+        """
+        model, data = self.sim_env.sim.model._model, self.sim_env.sim.data._data
+        forces: dict[int, float] = {}
+        f6 = np.zeros(6)
+        for i in range(data.ncon):
+            contact = data.contact[i]
+            body_1 = model.geom_bodyid[contact.geom1]
+            body_2 = model.geom_bodyid[contact.geom2]
+            if body_1 in self.obj_bodies and body_2 in self.finger_bodies:
+                finger = body_2
+            elif body_2 in self.obj_bodies and body_1 in self.finger_bodies:
+                finger = body_1
+            else:
+                continue
+            mujoco.mj_contactForce(
+                model, data, i, f6
+            )  # f6[0]: normal force in the contact frame
+            forces[finger] = forces.get(finger, 0.0) + abs(f6[0])
+        pressing = [
+            finger for finger, force in forces.items() if force >= self.min_force
+        ]
+        return len(pressing) >= 2, forces
+
+    def update(self) -> bool:
+        """Check the current sim state; return whether the object has been held long enough."""
+        pinched, _ = self.grasp_contacts()
+        lifted = not touching(self.sim_env, self.obj_bodies, self.support_bodies)
+        self.streak = self.streak + 1 if (pinched and lifted) else 0
+        return self.streak >= self.hold_steps
+
+
 def run_episode(
     env: CustomLiberoEnv,
     policy: CustomPI05Policy,
@@ -427,10 +504,14 @@ def run_episode(
     seed: int,
     max_steps: int,
     guidance_scale: float,
+    grasp_min_force: float = 0.1,
+    grasp_hold_steps: int = 3,
 ) -> tuple[bool, int, list[np.ndarray], dict[str, Any]]:
     """Roll out one episode; return (success, steps taken, rendered frames, last step's info).
 
-    The episode ends at the first step the env reports success, as in ``lerobot-eval``.
+    Stability guidance is on only while :class:`GraspDetector` says the object is held, with
+    ``grasp_min_force`` and ``grasp_hold_steps``. The episode ends at the first step the env
+    reports success, as in ``lerobot-eval``.
     """
     env_preprocessor, env_postprocessor, preprocessor, postprocessor = pipelines
     observation, info = env.reset(seed=seed)
@@ -440,6 +521,10 @@ def run_episode(
     policy.load_mesh(env)
     # pre-calculate robot finger ids for contact check
     policy.setup_contact_check(env)
+    grasp = GraspDetector(
+        env, policy.obj_body_id, policy.finger_ids, grasp_min_force, grasp_hold_steps
+    )
+    first_grasp_step = None
 
     # make a function that does the same thing as the postprocessor
     # so our actions are in cartesian space
@@ -456,8 +541,11 @@ def run_episode(
         batch["task"] = [instruction]
         batch = preprocessor(env_preprocessor(batch))
 
-        grasped, _ = policy.grasp_contacts(env, min_force=0.1)
+        grasped = grasp.update()
         if grasped:
+            if first_grasp_step is None:
+                first_grasp_step = step
+                print(f"  held from step {step}: stability guidance on")
             policy.set_guidance(None)
 
             # Example: EE Orientation Guidance
@@ -559,6 +647,8 @@ def run_task(
                     seed,
                     max_steps,
                     args.guidance_scale,
+                    args.grasp_min_force,
+                    args.grasp_hold_steps,
                 )
                 video = None
                 if not args.no_video:
@@ -620,6 +710,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--checkpoint", default="lerobot/pi05_libero_finetuned")
     parser.add_argument("--guidance_scale", default=0, type=float)
+    parser.add_argument(
+        "--grasp-min-force",
+        type=float,
+        default=0.1,
+        help="normal force (N) each of two fingers must press the object with to count as a grasp",
+    )
+    parser.add_argument(
+        "--grasp-hold-steps",
+        type=int,
+        default=3,
+        help="control steps in a row the object must be pinched and off its support before guidance",
+    )
     parser.add_argument(
         "--n-action-steps",
         type=int,
