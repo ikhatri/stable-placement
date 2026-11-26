@@ -18,13 +18,16 @@ Run with::
 
     uv run scripts/stability_gui.py
     uv run scripts/stability_gui.py --mesh resting-rigid-bodies/examples/D3_kitten/kitten.obj --beta 25
+    uv run scripts/stability_gui.py --libero  # dropdown over every LIBERO object in the HF cache
 """
 
 from __future__ import annotations
 
 import argparse
+import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -52,6 +55,7 @@ SCORE_COLOR_MAP = colormaps["turbo"]
 
 RESOLUTIONS: dict[str, int] = {"Low": 600, "Medium": 2500, "High": 8000}
 TRAIL_LIMIT = 400
+DEFAULT_BETA = 10.0
 
 
 # --------------------------------------------------------------------------------------
@@ -64,7 +68,8 @@ def load_solver_frame(mesh_path: Path) -> tuple[np.ndarray, np.ndarray]:
 
     Mirrors ``preprocess_mesh(..., normalize=True)`` followed by the centre-of-mass shift
     in ``GuidanceModel::finalize``, so poses produced by the model (including
-    ``transformation_matrices``) apply directly to the returned vertices.
+    ``transformation_matrices``) apply directly to the returned vertices. Multi-geometry
+    OBJ files are merged into one mesh via :func:`_as_single_mesh`.
 
     Args:
         mesh_path: Path to the mesh file.
@@ -72,9 +77,7 @@ def load_solver_frame(mesh_path: Path) -> tuple[np.ndarray, np.ndarray]:
     Returns:
         ``(vertices, faces)`` as float64 ``(N, 3)`` and int32 ``(F, 3)`` arrays.
     """
-    mesh = trimesh.load(mesh_path, process=True)
-    if not isinstance(mesh, trimesh.Trimesh):
-        raise TypeError(f"{mesh_path} did not load as a single triangle mesh")
+    mesh = _as_single_mesh(mesh_path)
 
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     centre = vertices.mean(axis=0)
@@ -84,6 +87,99 @@ def load_solver_frame(mesh_path: Path) -> tuple[np.ndarray, np.ndarray]:
     centre_of_mass = (np.asarray(mesh.center_mass, dtype=np.float64) - centre) / radius
     vertices -= centre_of_mass
     return vertices, np.asarray(mesh.faces, dtype=np.int32)
+
+
+# --------------------------------------------------------------------------------------
+# LIBERO asset discovery
+# --------------------------------------------------------------------------------------
+
+# OBJ stem suffixes that are not the object's visual geometry.
+NON_VISUAL_SUFFIXES = ("_col", "_coll", "_site")
+# LIBERO asset-cache folders holding one directory per object category.
+LIBERO_OBJECT_DIRS = (
+    "stable_scanned_objects",
+    "stable_hope_objects",
+    "turbosquid_objects",
+    "articulated_objects",
+)
+
+
+def _as_single_mesh(path: Path) -> trimesh.Trimesh:
+    """Load ``path`` as one triangle mesh, merging the parts of multi-geometry OBJ files."""
+    loaded = trimesh.load(path, process=True)
+    if isinstance(loaded, trimesh.Scene):
+        loaded = trimesh.util.concatenate(list(loaded.geometry.values()))
+    if not isinstance(loaded, trimesh.Trimesh) or loaded.faces.size == 0:
+        raise ValueError(f"{path} did not load as a triangle mesh")
+    return loaded
+
+
+def _merged_obj_path(category: str, parts: list[Path]) -> Path:
+    """Return a cached OBJ holding every visual part of one LIBERO object.
+
+    The guidance model needs a single triangle mesh, so objects authored as several files
+    (moka pot body + handle, wine bottle + cork, ...) are exported once to a temporary
+    directory and reused on later runs.
+    """
+    merged_dir = Path(tempfile.gettempdir()) / "stability_gui_libero"
+    merged_dir.mkdir(parents=True, exist_ok=True)
+    merged_path = merged_dir / f"{category}.obj"
+    if not merged_path.is_file():
+        meshes = [_as_single_mesh(part) for part in parts]
+        trimesh.util.concatenate(meshes).export(merged_path)
+    return merged_path
+
+
+def libero_mesh_paths(cache: Path | None = None) -> dict[str, Path]:
+    """Map every LIBERO object category with visual meshes to a loadable mesh file.
+
+    Scans the asset cache filled by ``libero.libero.get_assets_path()`` (by default
+    ``~/.cache/libero/assets``, downloaded from the Hugging Face ``lerobot/libero-assets``
+    dataset). A category is listed when its asset folder has top-level visual OBJ files;
+    collision proxies (``*_col.obj``) and placement markers (``*_site.obj``) are ignored,
+    and categories without them, mostly fixtures (stove, fridge, microwave, ...), are
+    skipped. Multi-part objects are merged into one OBJ via :func:`_merged_obj_path`.
+
+    Listing does not validate the meshes: some authored LIBERO meshes are non-manifold or
+    wrongly oriented and cannot support guidance; the explorer reports those in its
+    readout panel when selected and shows their geometry only.
+
+    Args:
+        cache: Asset cache to scan; defaults to LIBERO's own resolution.
+
+    Returns:
+        Category name -> mesh file path, sorted by category name.
+    """
+    from libero.libero import get_assets_path
+    from libero.libero.envs.objects import get_object_dict
+
+    root = Path(cache) if cache is not None else Path(get_assets_path())
+    meshes: dict[str, Path] = {}
+    for category in sorted(get_object_dict()):
+        folder = next(
+            (
+                root / subdir / category
+                for subdir in LIBERO_OBJECT_DIRS
+                if (root / subdir / category).is_dir()
+            ),
+            None,
+        )
+        if folder is None:
+            continue
+        parts = [
+            part
+            for part in sorted(folder.glob("*.obj"))
+            if not part.stem.endswith(NON_VISUAL_SUFFIXES)
+        ]
+        if not parts:
+            continue
+        try:
+            meshes[category] = (
+                _merged_obj_path(category, parts) if len(parts) > 1 else parts[0]
+            )
+        except (ValueError, OSError) as error:
+            print(f"skipping {category}: {error}")
+    return meshes
 
 
 def fibonacci_sphere(count: int) -> np.ndarray:
@@ -168,6 +264,20 @@ def project_to_so3(rotation: torch.Tensor) -> torch.Tensor:
 # --------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class MeshBundle:
+    """A guidance model together with the display geometry of one mesh.
+
+    ``model`` is ``None`` when the mesh cannot support guidance (non-manifold, wrongly
+    oriented, ...); ``error`` then says why, and the explorer shows the geometry only.
+    """
+
+    model: StabilityGuidance | None
+    vertices: np.ndarray
+    faces: np.ndarray
+    error: str | None = None
+
+
 @dataclass
 class DisplayOptions:
     """Which optional overlays are currently switched on."""
@@ -185,28 +295,43 @@ class StabilityExplorer:
 
     Args:
         server: Viser server to publish to.
-        model: Constructed guidance model supplying stable faces and probabilities.
+        model: Constructed guidance model supplying stable faces and probabilities, or
+            ``None`` together with ``model_error`` when the mesh cannot support guidance.
         vertices: ``(N, 3)`` mesh vertices in the solver frame.
         faces: ``(F, 3)`` triangle indices.
         down: ``(3,)`` unit world-frame gravity direction.
         sphere_radius: Radius of the score-landscape sphere, in metres.
         resolution: Number of sphere probe points.
         learning_rate: Step size for gradient ascent.
+        mesh_choices: LIBERO category -> mesh file; given, a dropdown swaps the object.
+        mesh_builder: Builds the model and display geometry for a mesh file; used by
+            :meth:`swap_object`, and required with ``mesh_choices``.
+        initial_object: Category selected in the dropdown at startup.
+        model_error: Why ``model`` is ``None``; shown in the readout panel.
     """
 
     def __init__(
         self,
         server: viser.ViserServer,
-        model: StabilityGuidance,
+        model: StabilityGuidance | None,
         vertices: np.ndarray,
         faces: np.ndarray,
         down: np.ndarray,
         sphere_radius: float,
         resolution: int,
         learning_rate: float,
+        mesh_choices: dict[str, Path] | None = None,
+        mesh_builder: Callable[[Path], MeshBundle] | None = None,
+        initial_object: str | None = None,
+        model_error: str | None = None,
     ) -> None:
         self.server = server
-        self.model = model
+        self._mesh_choices = mesh_choices
+        self._mesh_builder = mesh_builder
+        self._initial_object = initial_object or (
+            min(mesh_choices) if mesh_choices else None
+        )
+        self._model_error = model_error
         self.vertices = vertices
         self.faces = faces
         self.down = down / np.linalg.norm(down)
@@ -224,15 +349,29 @@ class StabilityExplorer:
         self._field_range = (0.0, 1.0)
         self._field_max_gradient = 1.0
 
+        self._adopt_model(model)
+
+        self._build_scene()
+        self._build_gui()
+        if self.model is None:
+            self._show_mesh_only(model_error)
+        else:
+            self.rebuild_score_field(resolution)
+            self.refresh()
+
+    def _adopt_model(self, model: StabilityGuidance | None) -> None:
+        """Store a model and its probability arrays; placeholders until one exists."""
+        self.model = model
+        if model is None:
+            self._probabilities = np.zeros((0,))
+            self._log_probability = np.zeros((0,))
+            self._face_normals = np.zeros((0, 3))
+            self._transforms = np.zeros((0, 4, 4))
+            return
         self._probabilities = model.probabilities.numpy().astype(np.float64)
         self._log_probability = np.log(self._probabilities)
         self._face_normals = model.face_normals.numpy().astype(np.float64)
         self._transforms = model.transformation_matrices.numpy().astype(np.float64)
-
-        self._build_scene()
-        self._build_gui()
-        self.rebuild_score_field(resolution)
-        self.refresh()
 
     # -- scene --------------------------------------------------------------------------
 
@@ -260,11 +399,7 @@ class StabilityExplorer:
         self.server.scene.add_frame(
             "/object/axes", show_axes=True, axes_length=0.45, axes_radius=0.012
         )
-        self.score_label = self.server.scene.add_label(
-            "/object/label",
-            text="",
-            position=(0.0, 0.0, self.sphere_radius + 0.2),
-        )
+        self.score_label = self._set_label("")
         self.server.scene.add_line_segments(
             "/object/trail",
             points=np.zeros((0, 2, 3), dtype=np.float64),
@@ -272,7 +407,23 @@ class StabilityExplorer:
             thickness=0.006,
         )
 
-        self.gravity_arrow = self.server.scene.add_arrows(
+        self.gravity_arrow = self._add_gravity_arrow()
+        self.server.scene.add_mesh_simple(
+            "/ghost/mesh", vertices=self.vertices, faces=self.faces, color=GHOST_COLOR
+        )
+        self.server.scene.add_frame("/ghost/frame", show_axes=False)
+
+    def _set_label(self, text: str) -> viser.LabelHandle:
+        """(Re)create the floating label; avoids writing to a replaced handle."""
+        self.server.scene.remove_by_name("/object/label")
+        return self.server.scene.add_label(
+            "/object/label", text=text, position=(0.0, 0.0, self.sphere_radius + 0.2)
+        )
+
+    def _add_gravity_arrow(self) -> viser.ArrowsHandle:
+        """(Re)create the gravity arrow at the current object position."""
+        self.server.scene.remove_by_name("/scene/gravity")
+        return self.server.scene.add_arrows(
             "/scene/gravity",
             points=np.array(
                 [[[0.0, 0.0, 0.0], (self.down * self.sphere_radius).tolist()]]
@@ -283,10 +434,6 @@ class StabilityExplorer:
             head_length=0.09,
             position=tuple(self._position.tolist()),
         )
-        self.server.scene.add_mesh_simple(
-            "/ghost/mesh", vertices=self.vertices, faces=self.faces, color=GHOST_COLOR
-        )
-        self.server.scene.add_frame("/ghost/frame", show_axes=False)
 
     def rebuild_score_field(self, resolution: int) -> None:
         """Repaint the score sphere and its ascent-flow arrows for the current ``beta``.
@@ -297,6 +444,8 @@ class StabilityExplorer:
         Args:
             resolution: Number of probe directions on the sphere.
         """
+        if self.model is None:
+            return
         directions = fibonacci_sphere(resolution)
         scores, gradients = score_field(
             torch.from_numpy(directions),
@@ -388,6 +537,8 @@ class StabilityExplorer:
             rotation = self._rotation.as_matrix().copy()
             position = self._position.copy()
 
+        if self.model is None:
+            return
         score, gradient = self.model.score_and_grad(
             torch.from_numpy(_pose_of(rotation, position))[None]
         )
@@ -410,7 +561,7 @@ class StabilityExplorer:
 
         self.gravity_arrow.visible = self._options.gravity_axis
         self.gravity_arrow.position = tuple(position.tolist())
-        self.score_label.text = (
+        self.score_label = self._set_label(
             f"S = {score:.3f}   cos to face {best} = {float(alignment[best]):.3f}"
             f"   ||dS/dR|| = {gradient_norm:.3f}"
         )
@@ -578,6 +729,8 @@ class StabilityExplorer:
 
     def ascend_step(self) -> float:
         """Take one gradient-ascent step with an SO(3) retraction; return the score."""
+        if self.model is None:
+            return float("nan")
         pose = torch.from_numpy(self.pose_matrix())
         score, gradient = self.model.score_and_grad(pose[None])
         gradient_rotation = gradient[0, :3, :3]
@@ -600,6 +753,8 @@ class StabilityExplorer:
 
     def snap_to_most_stable(self) -> None:
         """Teleport onto the resting transform of the most probable stable face."""
+        if self.model is None:
+            return
         transform = self._transforms[int(np.argmax(self._probabilities))]
         self.reset_trail()
         self.set_pose(
@@ -614,8 +769,93 @@ class StabilityExplorer:
         position[2] -= height
         self.set_pose(self._rotation, position)
 
+    def swap_object(self, mesh_path: Path) -> None:
+        """Rebuild the model, mesh and overlays around another object file.
+
+        A mesh without a usable model (see :class:`MeshBundle`) keeps the object visible
+        but strips every guidance overlay and says why in the readout panel.
+        """
+        if self._mesh_builder is None:
+            raise RuntimeError("swap_object requires a mesh builder")
+        print(f"loading {mesh_path}")
+        bundle = self._mesh_builder(mesh_path)
+        with self._lock:
+            if bundle.model is not None:
+                bundle.model.beta = float(self.beta_slider.value)
+            self._adopt_model(bundle.model)
+            self.vertices = bundle.vertices
+            self.faces = bundle.faces
+            self._model_error = bundle.error
+            self._ghost_face = None
+            self._trail.clear()
+
+        self.server.scene.remove_by_name("/object/mesh")
+        self.server.scene.add_mesh_simple(
+            "/object/mesh",
+            vertices=bundle.vertices,
+            faces=bundle.faces,
+            color=OBJECT_COLOR,
+        )
+        if bundle.model is None:
+            self._show_mesh_only(bundle.error)
+            return
+
+        self.gravity_arrow = self._add_gravity_arrow()
+        self.server.scene.remove_by_name("/ghost/mesh")
+        self.server.scene.remove_by_name("/ghost/frame")
+        self.rebuild_score_field(RESOLUTIONS[self.resolution_dropdown.value])
+        self.snap_to_most_stable()
+
+        model = bundle.model
+        probabilities = np.sort(model.probabilities.numpy())[::-1]
+        print(
+            f"{mesh_path.stem}: {model.stable_face_count} stable faces out of "
+            f"{model.hull_face_count} hull faces, "
+            f"p = {np.array2string(probabilities, precision=3)}"
+        )
+
+    def _show_mesh_only(self, error: str | None) -> None:
+        """Strip every guidance overlay and explain why in the readout panel."""
+        for name in (
+            "/object/field",
+            "/object/flow",
+            "/object/stable_normals",
+            "/object/trail",
+            "/ghost/mesh",
+            "/ghost/frame",
+            "/scene/ascent",
+            "/scene/ball",
+            "/scene/gravity",
+        ):
+            self.server.scene.remove_by_name(name)
+        self.score_label = self._set_label("guidance unavailable")
+        self.readout.content = (
+            f"**guidance unavailable** — {error or 'the mesh cannot support it'}\n\n"
+            "The mesh is non-watertight or badly oriented for the solver, so there is "
+            "no score, gradient or stable faces; showing the geometry only."
+        )
+        self.progress.value = 0.0
+
     def _build_gui(self) -> None:
         """Create the side-bar controls and wire every callback up."""
+        if self._mesh_choices is not None and self._mesh_builder is not None:
+            with self.server.gui.add_folder("LIBERO object"):
+                self.object_dropdown = self.server.gui.add_dropdown(
+                    "object",
+                    tuple(sorted(self._mesh_choices)),
+                    initial_value=self._initial_object,
+                    hint="Swap the object; the model and overlays rebuild for it.",
+                )
+
+            @self.object_dropdown.on_update
+            def _on_object(_: object) -> None:
+                category = str(self.object_dropdown.value)
+                mesh_path = (
+                    self._mesh_choices.get(category) if self._mesh_choices else None
+                )
+                if mesh_path is not None:
+                    self.swap_object(mesh_path)
+
         with self.server.gui.add_folder("Stability"):
             self.readout = self.server.gui.add_markdown("")
             self.progress = self.server.gui.add_progress_bar(0.0)
@@ -626,7 +866,7 @@ class StabilityExplorer:
                 0.5,
                 60.0,
                 0.5,
-                self.model.beta,
+                self.model.beta if self.model is not None else DEFAULT_BETA,
                 hint="Sharpness of the vMF mixture; low beta washes the landscape flat.",
             )
             self.lr_slider = self.server.gui.add_slider(
@@ -659,19 +899,20 @@ class StabilityExplorer:
                 self._sync_from_gizmo()
 
         @self.beta_slider.on_update
-        def _on_beta(event: object) -> None:
-            self.model.beta = float(getattr(event, "value", self.model.beta))
+        def _on_beta(_: object) -> None:
+            if self.model is None:
+                return
+            self.model.beta = float(self.beta_slider.value)
             self.rebuild_score_field(RESOLUTIONS[self.resolution_dropdown.value])
             self.refresh()
 
         @self.lr_slider.on_update
-        def _on_lr(event: object) -> None:
-            self.learning_rate = float(getattr(event, "value", self.learning_rate))
+        def _on_lr(_: object) -> None:
+            self.learning_rate = float(self.lr_slider.value)
 
         @self.resolution_dropdown.on_update
-        def _on_resolution(event: object) -> None:
-            value = str(getattr(event, "value", "Medium"))
-            self.rebuild_score_field(RESOLUTIONS[value])
+        def _on_resolution(_: object) -> None:
+            self.rebuild_score_field(RESOLUTIONS[str(self.resolution_dropdown.value)])
             self.refresh()
 
         self._bind_visibility(self.sphere_checkbox, "score_sphere", "/object/field")
@@ -742,8 +983,15 @@ def parse_args() -> argparse.Namespace:
         description="Interactive Viser explorer for the resting-stability score."
     )
     parser.add_argument("--mesh", type=Path, default=DEFAULT_MESH, help="Mesh to load.")
+    parser.add_argument(
+        "--libero",
+        action="store_true",
+        help="List every LIBERO object with a mesh from the HF asset cache in a dropdown.",
+    )
     parser.add_argument("--port", type=int, default=8080, help="Viser port.")
-    parser.add_argument("--beta", type=float, default=10.0, help="vMF concentration.")
+    parser.add_argument(
+        "--beta", type=float, default=DEFAULT_BETA, help="vMF concentration."
+    )
     parser.add_argument("--lr", type=float, default=0.05, help="Ascent step size.")
     parser.add_argument(
         "--seed",
@@ -780,38 +1028,80 @@ def main() -> None:
     up = np.array([0.0, 0.0, 1.0]) if args.up == "z" else np.array([0.0, 1.0, 0.0])
     down = -up
 
-    print(f"loading {args.mesh}")
-    model = StabilityGuidance(
-        mesh_path=args.mesh,
-        beta=args.beta,
-        down=down,
-        preprocess=not args.no_preprocess,
-        com=args.com,
-    )
-    if args.no_preprocess:
-        mesh = trimesh.load(args.mesh, process=True)
-        vertices = np.asarray(mesh.vertices, dtype=np.float64)
-        faces = np.asarray(mesh.faces, dtype=np.int32)
+    def build_bundle(mesh_path: Path) -> MeshBundle:
+        """Build the guidance model and display geometry for one mesh file.
+
+        A mesh the solver rejects (non-manifold, negatively oriented volume, ...) yields
+        a bundle without a model; the explorer then shows the geometry with the reason.
+        """
+        mesh = _as_single_mesh(mesh_path)
+        if args.no_preprocess:
+            vertices = np.asarray(mesh.vertices, dtype=np.float64)
+            faces = np.asarray(mesh.faces, dtype=np.int32)
+        else:
+            vertices, faces = load_solver_frame(mesh_path)
+        try:
+            model = StabilityGuidance(
+                mesh_path=mesh_path,
+                beta=args.beta,
+                down=down,
+                preprocess=not args.no_preprocess,
+                com=args.com,
+            )
+        except RuntimeError as err:
+            watertight = "watertight" if mesh.is_watertight else "non-watertight"
+            return MeshBundle(
+                model=None,
+                vertices=vertices,
+                faces=faces,
+                error=f"{watertight} mesh: {err}",
+            )
+        return MeshBundle(model=model, vertices=vertices, faces=faces)
+
+    meshes = libero_mesh_paths() if args.libero else None
+    initial = None
+    if meshes is not None:
+        initial = next(
+            (
+                name
+                for name, path in meshes.items()
+                if path.resolve() == args.mesh.resolve()
+            ),
+            min(meshes),
+        )
+        mesh_path = meshes[initial]
+        print(f"{len(meshes)} LIBERO objects with meshes available")
     else:
-        vertices, faces = load_solver_frame(args.mesh)
-    probabilities = np.sort(model.probabilities.numpy())[::-1]
-    print(
-        f"{model.stable_face_count} stable faces out of {model.hull_face_count} hull "
-        f"faces, p = {np.array2string(probabilities, precision=3)}"
-    )
+        mesh_path = args.mesh
+
+    print(f"loading {mesh_path}")
+    bundle = build_bundle(mesh_path)
+    if bundle.model is None:
+        print(f"guidance unavailable: {bundle.error}")
+    else:
+        probabilities = np.sort(bundle.model.probabilities.numpy())[::-1]
+        print(
+            f"{bundle.model.stable_face_count} stable faces out of "
+            f"{bundle.model.hull_face_count} hull faces, "
+            f"p = {np.array2string(probabilities, precision=3)}"
+        )
 
     server = viser.ViserServer(port=args.port)
     server.initial_camera.position = (3.6, -3.6, 2.4)
     server.initial_camera.look_at = (0.0, 0.0, 1.0)
     explorer = StabilityExplorer(
         server=server,
-        model=model,
-        vertices=vertices,
-        faces=faces,
+        model=bundle.model,
+        vertices=bundle.vertices,
+        faces=bundle.faces,
         down=down,
         sphere_radius=1.55,
         resolution=RESOLUTIONS[args.resolution],
         learning_rate=args.lr,
+        mesh_choices=meshes,
+        mesh_builder=build_bundle,
+        initial_object=initial,
+        model_error=bundle.error,
     )
     if args.seed >= 0:
         explorer.randomize(seed=args.seed)
