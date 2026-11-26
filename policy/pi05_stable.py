@@ -76,7 +76,7 @@ class CustomPI05Policy(PI05Policy):
         self.obj_body_id = resolve_body_id(sim_env, self.obj_id)
         self.mesh = object_mesh(model, data, self.obj_body_id)
         self.stability_guidance = StabilityGuidance(
-            vertices=self.mesh.vertices, faces=self.mesh.faces
+            vertices=self.mesh.vertices, faces=self.mesh.faces, down=(0.0, 0.0, -1.0)
         )
 
     def setup_contact_check(self, env: Any):
