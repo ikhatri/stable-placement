@@ -175,6 +175,26 @@ tasks:
     mold: true
     language: put the moka pot on the stove
 
+  table_plate_tilted:
+    scene: stove_table
+    object: plate
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler: [90, 0, 0]
+    mold: true
+    require_upright: true
+    language: put the plate on the stove
+
+  table_plate_tilted_cabinet:
+    scene: cabinet_table
+    object: plate
+    surface: wooden_cabinet_1_top_side
+    initial_pose: tilted
+    tilt_euler: [90, 0, 0]
+    mold: true
+    require_upright: true
+    language: put the plate on top of the cabinet
+
   table_icosahedron_tilted:
     scene: target_table
     object: icosahedron.obj

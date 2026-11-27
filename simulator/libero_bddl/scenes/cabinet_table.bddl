@@ -1,0 +1,54 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language $language)
+    (:regions
+      (cabinet_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 0.175 -0.025 0.225)
+            )
+          )
+          (:yaw_rotation (
+              (3.141592653589793 3.141592653589793)
+            )
+          )
+      )
+      (object_init_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 -0.125 -0.025 -0.075)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (top_side
+          (:target wooden_cabinet_1)
+      )
+    )
+
+  (:fixtures
+    living_room_table - living_room_table
+    wooden_cabinet_1 - wooden_cabinet
+  )
+
+  (:objects
+    $instance - $category
+  )
+
+  (:obj_of_interest
+    $instance
+  )
+
+  (:init
+    (On wooden_cabinet_1 living_room_table_cabinet_region)
+    (On $instance living_room_table_object_init_region)
+  )
+
+  (:goal
+    (And (On $instance wooden_cabinet_1_top_side))
+  )
+
+)
