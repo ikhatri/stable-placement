@@ -1,0 +1,285 @@
+tasks:
+  kitchen_scene10_close_the_top_drawer_of_the_cabinet_and_put_the_black_bowl_on_top_of_it:
+    suite: libero_90
+    task_id: 1
+    language: close the top drawer of the cabinet and put the black bowl on top of it
+  kitchen_scene10_put_the_black_bowl_in_the_top_drawer_of_the_cabinet:
+    suite: libero_90
+    task_id: 2
+    language: put the black bowl in the top drawer of the cabinet
+  kitchen_scene10_put_the_butter_at_the_back_in_the_top_drawer_of_the_cabinet_and_close_it:
+    suite: libero_90
+    task_id: 3
+    language: put the butter at the back in the top drawer of the cabinet and close it
+  kitchen_scene10_put_the_butter_at_the_front_in_the_top_drawer_of_the_cabinet_and_close_it:
+    suite: libero_90
+    task_id: 4
+    language: put the butter at the front in the top drawer of the cabinet and close it
+  kitchen_scene10_put_the_chocolate_pudding_in_the_top_drawer_of_the_cabinet_and_close_it:
+    suite: libero_90
+    task_id: 5
+    language: put the chocolate pudding in the top drawer of the cabinet and close it
+  kitchen_scene1_open_the_top_drawer_of_the_cabinet_and_put_the_bowl_in_it:
+    suite: libero_90
+    task_id: 8
+    language: open the top drawer of the cabinet and put the bowl in it
+  kitchen_scene1_put_the_black_bowl_on_the_plate:
+    suite: libero_90
+    task_id: 9
+    language: put the black bowl on the plate
+  kitchen_scene1_put_the_black_bowl_on_top_of_the_cabinet:
+    suite: libero_90
+    task_id: 10
+    language: put the black bowl on top of the cabinet
+  kitchen_scene2_put_the_black_bowl_at_the_back_on_the_plate:
+    suite: libero_90
+    task_id: 12
+    language: put the black bowl at the back on the plate
+  kitchen_scene2_put_the_black_bowl_at_the_front_on_the_plate:
+    suite: libero_90
+    task_id: 13
+    language: put the black bowl at the front on the plate
+  kitchen_scene2_put_the_middle_black_bowl_on_the_plate:
+    suite: libero_90
+    task_id: 14
+    language: put the middle black bowl on the plate
+  kitchen_scene2_put_the_middle_black_bowl_on_top_of_the_cabinet:
+    suite: libero_90
+    task_id: 15
+    language: put the middle black bowl on top of the cabinet
+  kitchen_scene2_stack_the_black_bowl_at_the_front_on_the_black_bowl_in_the_middle:
+    suite: libero_90
+    task_id: 16
+    language: stack the black bowl at the front on the black bowl in the middle
+  kitchen_scene2_stack_the_middle_black_bowl_on_the_back_black_bowl:
+    suite: libero_90
+    task_id: 17
+    language: stack the middle black bowl on the back black bowl
+  kitchen_scene3_put_the_frying_pan_on_the_stove:
+    suite: libero_90
+    task_id: 18
+    language: put the frying pan on the stove
+  kitchen_scene3_put_the_moka_pot_on_the_stove:
+    suite: libero_90
+    task_id: 19
+    language: put the moka pot on the stove
+  kitchen_scene3_turn_on_the_stove_and_put_the_frying_pan_on_it:
+    suite: libero_90
+    task_id: 21
+    language: turn on the stove and put the frying pan on it
+  kitchen_scene4_put_the_black_bowl_in_the_bottom_drawer_of_the_cabinet:
+    suite: libero_90
+    task_id: 24
+    language: put the black bowl in the bottom drawer of the cabinet
+  kitchen_scene4_put_the_black_bowl_on_top_of_the_cabinet:
+    suite: libero_90
+    task_id: 25
+    language: put the black bowl on top of the cabinet
+  kitchen_scene4_put_the_wine_bottle_in_the_bottom_drawer_of_the_cabinet:
+    suite: libero_90
+    task_id: 26
+    language: put the wine bottle in the bottom drawer of the cabinet
+  kitchen_scene4_put_the_wine_bottle_on_the_wine_rack:
+    suite: libero_90
+    task_id: 27
+    language: put the wine bottle on the wine rack
+  kitchen_scene5_put_the_black_bowl_in_the_top_drawer_of_the_cabinet:
+    suite: libero_90
+    task_id: 29
+    language: put the black bowl in the top drawer of the cabinet
+  kitchen_scene5_put_the_black_bowl_on_the_plate:
+    suite: libero_90
+    task_id: 30
+    language: put the black bowl on the plate
+  kitchen_scene5_put_the_black_bowl_on_top_of_the_cabinet:
+    suite: libero_90
+    task_id: 31
+    language: put the black bowl on top of the cabinet
+  kitchen_scene5_put_the_ketchup_in_the_top_drawer_of_the_cabinet:
+    suite: libero_90
+    task_id: 32
+    language: put the ketchup in the top drawer of the cabinet
+  kitchen_scene7_put_the_white_bowl_on_the_plate:
+    suite: libero_90
+    task_id: 36
+    language: put the white bowl on the plate
+  kitchen_scene8_put_the_right_moka_pot_on_the_stove:
+    suite: libero_90
+    task_id: 38
+    language: put the right moka pot on the stove
+  kitchen_scene9_put_the_frying_pan_on_the_cabinet_shelf:
+    suite: libero_90
+    task_id: 40
+    language: put the frying pan on the cabinet shelf
+  kitchen_scene9_put_the_frying_pan_on_top_of_the_cabinet:
+    suite: libero_90
+    task_id: 41
+    language: put the frying pan on top of the cabinet
+  kitchen_scene9_put_the_frying_pan_under_the_cabinet_shelf:
+    suite: libero_90
+    task_id: 42
+    language: put the frying pan under the cabinet shelf
+  kitchen_scene9_put_the_white_bowl_on_top_of_the_cabinet:
+    suite: libero_90
+    task_id: 43
+    language: put the white bowl on top of the cabinet
+  kitchen_scene9_turn_on_the_stove_and_put_the_frying_pan_on_it:
+    suite: libero_90
+    task_id: 45
+    language: turn on the stove and put the frying pan on it
+  living_room_scene1_pick_up_the_alphabet_soup_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 46
+    language: pick up the alphabet soup and put it in the basket
+  living_room_scene1_pick_up_the_cream_cheese_box_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 47
+    language: pick up the cream cheese box and put it in the basket
+  living_room_scene1_pick_up_the_ketchup_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 48
+    language: pick up the ketchup and put it in the basket
+  living_room_scene1_pick_up_the_tomato_sauce_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 49
+    language: pick up the tomato sauce and put it in the basket
+  living_room_scene2_pick_up_the_alphabet_soup_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 50
+    language: pick up the alphabet soup and put it in the basket
+  living_room_scene2_pick_up_the_butter_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 51
+    language: pick up the butter and put it in the basket
+  living_room_scene2_pick_up_the_milk_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 52
+    language: pick up the milk and put it in the basket
+  living_room_scene2_pick_up_the_orange_juice_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 53
+    language: pick up the orange juice and put it in the basket
+  living_room_scene2_pick_up_the_tomato_sauce_and_put_it_in_the_basket:
+    suite: libero_90
+    task_id: 54
+    language: pick up the tomato sauce and put it in the basket
+  living_room_scene3_pick_up_the_alphabet_soup_and_put_it_in_the_tray:
+    suite: libero_90
+    task_id: 55
+    language: pick up the alphabet soup and put it in the tray
+  living_room_scene3_pick_up_the_butter_and_put_it_in_the_tray:
+    suite: libero_90
+    task_id: 56
+    language: pick up the butter and put it in the tray
+  living_room_scene3_pick_up_the_cream_cheese_and_put_it_in_the_tray:
+    suite: libero_90
+    task_id: 57
+    language: pick up the cream cheese and put it in the tray
+  living_room_scene3_pick_up_the_ketchup_and_put_it_in_the_tray:
+    suite: libero_90
+    task_id: 58
+    language: pick up the ketchup and put it in the tray
+  living_room_scene3_pick_up_the_tomato_sauce_and_put_it_in_the_tray:
+    suite: libero_90
+    task_id: 59
+    language: pick up the tomato sauce and put it in the tray
+  living_room_scene4_pick_up_the_black_bowl_on_the_left_and_put_it_in_the_tray:
+    suite: libero_90
+    task_id: 60
+    language: pick up the black bowl on the left and put it in the tray
+  living_room_scene4_pick_up_the_chocolate_pudding_and_put_it_in_the_tray:
+    suite: libero_90
+    task_id: 61
+    language: pick up the chocolate pudding and put it in the tray
+  living_room_scene4_pick_up_the_salad_dressing_and_put_it_in_the_tray:
+    suite: libero_90
+    task_id: 62
+    language: pick up the salad dressing and put it in the tray
+  living_room_scene4_stack_the_left_bowl_on_the_right_bowl_and_place_them_in_the_tray:
+    suite: libero_90
+    task_id: 63
+    language: stack the left bowl on the right bowl and place them in the tray
+  living_room_scene4_stack_the_right_bowl_on_the_left_bowl_and_place_them_in_the_tray:
+    suite: libero_90
+    task_id: 64
+    language: stack the right bowl on the left bowl and place them in the tray
+  living_room_scene5_put_the_red_mug_on_the_left_plate:
+    suite: libero_90
+    task_id: 65
+    language: put the red mug on the left plate
+  living_room_scene5_put_the_red_mug_on_the_right_plate:
+    suite: libero_90
+    task_id: 66
+    language: put the red mug on the right plate
+  living_room_scene5_put_the_white_mug_on_the_left_plate:
+    suite: libero_90
+    task_id: 67
+    language: put the white mug on the left plate
+  living_room_scene5_put_the_yellow_and_white_mug_on_the_right_plate:
+    suite: libero_90
+    task_id: 68
+    language: put the yellow and white mug on the right plate
+  living_room_scene6_put_the_red_mug_on_the_plate:
+    suite: libero_90
+    task_id: 71
+    language: put the red mug on the plate
+  living_room_scene6_put_the_white_mug_on_the_plate:
+    suite: libero_90
+    task_id: 72
+    language: put the white mug on the plate
+  study_scene1_pick_up_the_book_and_place_it_in_the_front_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 73
+    language: pick up the book and place it in the front compartment of the caddy
+  study_scene1_pick_up_the_book_and_place_it_in_the_left_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 74
+    language: pick up the book and place it in the left compartment of the caddy
+  study_scene1_pick_up_the_book_and_place_it_in_the_right_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 75
+    language: pick up the book and place it in the right compartment of the caddy
+  study_scene2_pick_up_the_book_and_place_it_in_the_back_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 77
+    language: pick up the book and place it in the back compartment of the caddy
+  study_scene2_pick_up_the_book_and_place_it_in_the_front_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 78
+    language: pick up the book and place it in the front compartment of the caddy
+  study_scene2_pick_up_the_book_and_place_it_in_the_left_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 79
+    language: pick up the book and place it in the left compartment of the caddy
+  study_scene2_pick_up_the_book_and_place_it_in_the_right_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 80
+    language: pick up the book and place it in the right compartment of the caddy
+  study_scene3_pick_up_the_book_and_place_it_in_the_front_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 81
+    language: pick up the book and place it in the front compartment of the caddy
+  study_scene3_pick_up_the_book_and_place_it_in_the_left_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 82
+    language: pick up the book and place it in the left compartment of the caddy
+  study_scene3_pick_up_the_book_and_place_it_in_the_right_compartment_of_the_caddy:
+    suite: libero_90
+    task_id: 83
+    language: pick up the book and place it in the right compartment of the caddy
+  study_scene4_pick_up_the_book_in_the_middle_and_place_it_on_the_cabinet_shelf:
+    suite: libero_90
+    task_id: 86
+    language: pick up the book in the middle and place it on the cabinet shelf
+  study_scene4_pick_up_the_book_on_the_left_and_place_it_on_top_of_the_shelf:
+    suite: libero_90
+    task_id: 87
+    language: pick up the book on the left and place it on top of the shelf
+  study_scene4_pick_up_the_book_on_the_right_and_place_it_on_the_cabinet_shelf:
+    suite: libero_90
+    task_id: 88
+    language: pick up the book on the right and place it on the cabinet shelf
+  study_scene4_pick_up_the_book_on_the_right_and_place_it_under_the_cabinet_shelf:
+    suite: libero_90
+    task_id: 89
+    language: pick up the book on the right and place it under the cabinet shelf

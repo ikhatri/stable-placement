@@ -1,0 +1,48 @@
+# simulator/libero_bddl/libero-object-tasks.yaml
+# All ten stock LIBERO-Object tasks, unchanged scenes (no object swap).
+# Omitted fields use the TaskSpec defaults: object=None (keep the stock object),
+# initial_pose=upright, require_upright=false. `surface` is left out so it defaults
+# to the goal target parsed from the BDDL (basket_1 via its contain_region).
+# Language commands here are redundant since they are built into the BDDL
+# they are just provided to provent at TaskSpec error
+tasks:
+  object_alphabet_soup:
+    suite: libero_object
+    task_id: 0
+    language: "pick up the alphabet soup and place it in the basket"
+  object_cream_cheese:
+    suite: libero_object
+    task_id: 1
+    language: "pick up the cream cheese and place it in the basket"
+  object_salad_dressing:
+    suite: libero_object
+    task_id: 2
+    language: "pick up the salad dressing and place it in the basket"
+  object_bbq_sauce:
+    suite: libero_object
+    task_id: 3
+    language: "pick up the bbq sauce and place it in the basket"
+  object_ketchup:
+    suite: libero_object
+    task_id: 4
+    language: "pick up the ketchup and place it in the basket"
+  object_tomato_sauce:
+    suite: libero_object
+    task_id: 5
+    language: "pick up the tomato sauce and place it in the basket"
+  object_butter:
+    suite: libero_object
+    task_id: 6
+    language: "pick up the butter and place it in the basket"
+  object_milk:
+    suite: libero_object
+    task_id: 7
+    language: "pick up the milk and place it in the basket"
+  object_chocolate_pudding:
+    suite: libero_object
+    task_id: 8
+    language: "pick up the chocolate pudding and place it in the basket"
+  object_orange_juice:
+    suite: libero_object
+    task_id: 9
+    language: "pick up the orange juice and place it in the basket"
