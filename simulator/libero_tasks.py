@@ -61,7 +61,9 @@ class TaskSpec:
             axis, applied to the upright pose.
         mold: For ``"tilted"``: hold the object in a mold shaped to its tilted convex hull (see
             :mod:`tilt_mold`). Without one the tilted object is set on the table and let go.
-        require_upright: Whether the object must end upright.
+        mold_height_fraction: With ``mold``: fraction of the tilted object's height the mold wraps,
+            or ``None`` for :data:`tilt_mold.MOLD_HEIGHT_FRACTION` (1/3). Raise it for a pose the
+            default does not hold (a plate tilted 120 deg needs 0.5).
     """
 
     language: str
@@ -75,7 +77,7 @@ class TaskSpec:
     initial_pose: str = "upright"
     tilt_euler: tuple[float, float, float] | None = None
     mold: bool = False
-    require_upright: bool = False
+    mold_height_fraction: float | None = None
 
     def __post_init__(self) -> None:
         """Reject inconsistent fields when the tasks file is loaded."""
@@ -93,6 +95,13 @@ class TaskSpec:
             )
         if self.mold and self.initial_pose != "tilted":
             raise ValueError("mold is only for initial_pose: tilted")
+        if self.mold_height_fraction is not None:
+            if not self.mold:
+                raise ValueError("mold_height_fraction needs mold: true")
+            if not 0.0 < self.mold_height_fraction <= 1.0:
+                raise ValueError(
+                    f"mold_height_fraction must be in (0, 1], got {self.mold_height_fraction!r}"
+                )
         if self.tilt_euler is not None:
             if len(self.tilt_euler) != 3:
                 raise ValueError(f"tilt_euler needs 3 angles, got {self.tilt_euler!r}")

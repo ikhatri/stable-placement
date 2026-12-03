@@ -1,17 +1,22 @@
 """Success check of place tasks: is the object *placed* on the target surface?
 
 LIBERO's own check succeeds as soon as the goal geometry holds, even while the gripper still holds
-the object. :class:`PlaceChecker` instead counts a step as placed only when the object
+the object. :class:`PlaceChecker` instead counts a state as placed (:meth:`PlaceChecker.placed`)
+only when the object
 
 * rests on the target surface (touches it, does not touch the table, centre over the surface),
   or, for a LIBERO *region* drawn on the table (a site such as ``living_room_table_target_region``,
-  which nothing collides with), rests on the table with its centre inside the region,
+  which nothing collides with), rests on the table with its centre inside the region, or, for a
+  region of a fixture (a site such as ``wooden_cabinet_1_top_side``), rests on that fixture's top,
+  off the table, with its centre inside the region (not on a lower part, e.g. in a drawer),
 * is released (the gripper does not touch it),
 * is at rest (low linear and angular speed), and
-* is upright, if required,
+* rests on one of its stable faces: the gravity direction in its body frame is within
+  ``max_face_angle_deg`` of a stable face's normal, as the stability model predicts them (any
+  stable face counts, not only the upright one: e.g. a snowman's stable pose need not be upright).
 
-and reports success once that has held for ``hold_steps`` consecutive control steps. The
-thresholds are in :class:`PlaceCriteria`.
+The episode succeeds if the object stays placed over a window after its release; the rollout loop
+(``libero_simulator.run_episode``) judges that. The thresholds are in :class:`PlaceCriteria`.
 
 The functions take LIBERO's problem env (``OffScreenRenderEnv.env``) and compare bodies rather than
 geom names, because some geoms (e.g. the arena's table) are unnamed.
@@ -31,26 +36,28 @@ class PlaceCriteria:
     Attributes:
         surface: What to place on: an object or fixture instance (e.g. ``"plate_1"``, meaning its
             whole body tree), a body name (e.g. ``"flat_stove_1_burner"``, the stove's plate only),
-            or a BDDL region's site (e.g. ``"living_room_table_target_region"``), a coloured patch on
-            the table that the object must rest inside.
+            or a BDDL region's site: a patch on the table (e.g. ``"living_room_table_target_region"``)
+            the object must rest inside, or a region of a fixture (e.g. ``"wooden_cabinet_1_top_side"``,
+            the cabinet's top) the object must rest on.
         table: Body of the table or floor the object must not touch. ``None`` picks the scene's
             arena body (one of :data:`ARENA_BODIES`).
-        require_upright: Whether the object must end upright.
-        hold_steps: Consecutive control steps (20 Hz) all conditions must hold.
         max_linear_speed: Object speed below which it is at rest, in m/s.
         max_angular_speed: Object angular speed below which it is at rest, in rad/s.
-        max_tilt_deg: Largest angle between the object's up axis and world z that counts as upright.
+        max_face_angle_deg: Largest angle between the object's body-frame gravity direction and
+            the nearest stable face's normal that counts as resting on that face.
         surface_margin: Inset of the surface footprint the object's centre must lie in, in metres.
+        region_z_tolerance: For a fixture's region: how far the object's lowest point may sit below
+            the fixture's topmost surface under its centre, in metres. (Not the site's height: e.g.
+            LIBERO's ``wooden_cabinet_1_top_side`` site sits at table height, not on the top.)
     """
 
     surface: str
     table: str | None = None
-    require_upright: bool = False
-    hold_steps: int = 10
     max_linear_speed: float = 0.02
     max_angular_speed: float = 0.3
-    max_tilt_deg: float = 15.0
+    max_face_angle_deg: float = 15.0
     surface_margin: float = 0.01
+    region_z_tolerance: float = 0.01
 
 
 # Table or floor bodies of LIBERO's arenas (kitchen and tabletop, living room, study, floor scenes).
@@ -64,13 +71,28 @@ def _body_id(model: Any, name: str) -> int | None:
     return body if body >= 0 else None
 
 
+def region_site(sim_env: Any, name: str) -> int:
+    """Return the id of the site of BDDL region ``name``, or -1 if ``name`` is not a region.
+
+    A name that is also an object, fixture or body is not a region, even if a site has it too:
+    e.g. ``flat_stove_1_burner`` is both the stove's burner body and a small marker site on it, and
+    the burner (the body) is what to place on.
+    """
+    # Not get_object(): it also returns regions (LIBERO's object_sites_dict).
+    is_object = name in sim_env.objects_dict or name in sim_env.fixtures_dict
+    if is_object or _body_id(sim_env.sim.model, name) is not None:
+        return -1
+    return mujoco.mj_name2id(sim_env.sim.model._model, mujoco.mjtObj.mjOBJ_SITE, name)
+
+
 def site_footprint(sim_env: Any, name: str) -> tuple[np.ndarray, np.ndarray] | None:
-    """Return the world ``xy`` bounds ``(lo, hi)`` of box site ``name``, or ``None`` if it is no site.
+    """Return the world ``xy`` bounds ``(lo, hi)`` of region ``name``'s box site, or ``None`` if it is
+    not a region (see :func:`region_site`).
 
     LIBERO draws a BDDL region with an ``:rgba`` colour as such a site (a ``TargetZone``).
     """
     model, data = sim_env.sim.model, sim_env.sim.data
-    site = mujoco.mj_name2id(model._model, mujoco.mjtObj.mjOBJ_SITE, name)
+    site = region_site(sim_env, name)
     if site < 0:
         return None
     rotation = data.site_xmat[site].reshape(3, 3)
@@ -201,29 +223,66 @@ class PlaceChecker:
         self.place_object = place_object
         self.criteria = criteria
         self.up_axis = np.array([0.0, 0.0, 1.0])
-        self.streak = 0
+        self.face_normals: np.ndarray | None = None
+        self.down = np.array([0.0, 0.0, -1.0])
 
     def reset(self, up_axis: np.ndarray) -> None:
-        """Start a new episode.
+        """Start a new episode; the stable faces must be set again (:meth:`set_stable_faces`).
 
         Args:
             up_axis: The object's up axis in its own body frame (world z in its upright pose).
         """
         self.up_axis = np.asarray(up_axis, dtype=np.float64)
-        self.streak = 0
+        self.face_normals = None
+
+    def set_stable_faces(self, face_normals: np.ndarray, down: np.ndarray) -> None:
+        """Set the object's stable faces, as the stability model gives them.
+
+        Args:
+            face_normals: ``(K, 3)`` normals of the stable faces in the object's body frame,
+                pointing the way gravity does when the object rests on the face.
+            down: World gravity direction the model uses.
+        """
+        normals = np.asarray(face_normals, dtype=np.float64)
+        self.face_normals = normals / np.linalg.norm(normals, axis=1, keepdims=True)
+        down = np.asarray(down, dtype=np.float64)
+        self.down = down / np.linalg.norm(down)
 
     def conditions(self, sim_env: Any) -> dict[str, bool | float]:
-        """Return each condition for the current simulator state, and the tilt from upright in degrees."""
+        """Return each condition for the current simulator state.
+
+        Keys: ``on_surface``, ``released``, ``at_rest``, ``on_stable_face`` (``False`` until
+        :meth:`set_stable_faces` is called), ``face_angle_deg`` the angle to the nearest stable face
+        (``nan`` without stable faces) and, for reference only, ``tilt_deg`` the tilt from upright.
+        """
         criteria = self.criteria
         model, data = sim_env.sim.model, sim_env.sim.data
         body = sim_env.get_object(self.place_object).root_body
         obj_bodies = subtree_bodies(model, body)
         table_bodies = subtree_bodies(model, criteria.table or arena_body(sim_env))
         region = site_footprint(sim_env, criteria.surface)
-        if region is not None:
+        site = region_site(sim_env, criteria.surface)
+        if region is not None and int(model.site_bodyid[site]) in table_bodies:
             # A region drawn on the table: rest on the table, inside the region.
             lo, hi = region
             resting = touching(sim_env, obj_bodies, table_bodies)
+        elif region is not None:
+            # A fixture's region (e.g. a cabinet's top): rest on the fixture, off the table, inside
+            # the region, on the fixture's topmost surface under the object (not in a drawer).
+            lo, hi = region
+            site_body = model.body_id2name(int(model.site_bodyid[site]))
+            fixture_bodies = subtree_bodies(model, site_body)
+            lowest = collision_points(sim_env, obj_bodies)[:, 2].min()
+            center = data.get_body_xpos(body)[:2]
+            try:
+                top = surface_height_below(sim_env, center, fixture_bodies)
+            except ValueError:  # not over the fixture at all
+                top = np.inf
+            resting = (
+                touching(sim_env, obj_bodies, fixture_bodies)
+                and not touching(sim_env, obj_bodies, table_bodies)
+                and lowest >= top - criteria.region_z_tolerance
+            )
         else:
             surface_bodies = resolve_bodies(sim_env, criteria.surface)
             surface_xy = collision_points(sim_env, surface_bodies)[:, :2]
@@ -233,8 +292,14 @@ class PlaceChecker:
             )
         lo, hi = lo + criteria.surface_margin, hi - criteria.surface_margin
         center_xy = data.get_body_xpos(body)[:2]
-        up_world = data.get_body_xmat(body) @ self.up_axis
+        rotation = data.get_body_xmat(body)
+        up_world = rotation @ self.up_axis
         tilt = float(np.degrees(np.arccos(np.clip(up_world[2], -1.0, 1.0))))
+        face_angle = float("nan")
+        if self.face_normals is not None:
+            gravity = rotation.T @ self.down  # gravity direction in the body frame
+            cos = float(np.max(self.face_normals @ gravity))
+            face_angle = float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
         gripper_bodies = subtree_bodies(model, sim_env.robots[0].gripper.root_body)
         return {
             "on_surface": bool(
@@ -246,15 +311,17 @@ class PlaceChecker:
                 and np.linalg.norm(data.get_body_xvelr(body))
                 < criteria.max_angular_speed
             ),
-            "upright": tilt <= criteria.max_tilt_deg,
+            "on_stable_face": bool(face_angle <= criteria.max_face_angle_deg),
+            "face_angle_deg": face_angle,
             "tilt_deg": tilt,
         }
 
-    def update(self, sim_env: Any) -> tuple[bool, dict[str, bool | float]]:
-        """Check one control step; return whether the object counts as placed, and the conditions."""
-        state = self.conditions(sim_env)
-        placed = state["on_surface"] and state["released"] and state["at_rest"]
-        if self.criteria.require_upright:
-            placed = placed and state["upright"]
-        self.streak = self.streak + 1 if placed else 0
-        return self.streak >= self.criteria.hold_steps, state
+    @staticmethod
+    def placed(conditions: dict[str, bool | float]) -> bool:
+        """Return whether ``conditions`` (from :meth:`conditions`) count as placed."""
+        return bool(
+            conditions["on_surface"]
+            and conditions["released"]
+            and conditions["at_rest"]
+            and conditions["on_stable_face"]
+        )

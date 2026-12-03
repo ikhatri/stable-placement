@@ -180,12 +180,13 @@ def fit_mold(
     mold_bodies: set[int],
     object_points: Annotated[np.ndarray, FloatTensor["N 3"]],
     floor_z: float,
+    height_fraction: float = MOLD_HEIGHT_FRACTION,
 ) -> None:
     """Move the mold under the object and shape its top to the underside of the object's hull.
 
     Call it with the object already in its tilted start pose, its lowest point at least
     ``MOLD_LIFT`` above the table. The mold ends ``MOLD_GAP`` below the object, and only where the
-    underside is within the bottom ``MOLD_HEIGHT_FRACTION`` of the object's height; elsewhere it is
+    underside is within the bottom ``height_fraction`` of the object's height; elsewhere it is
     flat (hidden below the table top).
 
     Args:
@@ -196,6 +197,9 @@ def fit_mold(
             (:func:`libero_place_criteria.collision_points`).
         floor_z: Height of the table top the flat part hides under: the lower of the table's
             collision and visible tops.
+        height_fraction: Fraction of the tilted object's height, from its lowest point, that the
+            mold wraps. The default 1/3 holds most poses; a plate tilted past vertical (e.g. 120
+            deg about x) rolls out of it and needs about 1/2.
 
     Raises:
         ValueError: If the object's footprint does not fit on the mold's grid.
@@ -234,7 +238,7 @@ def fit_mold(
     )
     # Keep the cradle only under the bottom part of the object, so it does not wrap its sides.
     z_low, z_high = object_points[:, 2].min(), object_points[:, 2].max()
-    cutoff = z_low + MOLD_HEIGHT_FRACTION * (z_high - z_low)
+    cutoff = z_low + height_fraction * (z_high - z_low)
     held = inside & (np.nan_to_num(envelope, nan=np.inf) <= cutoff)
     heights = np.where(held, envelope - MOLD_GAP - base_z, 0.0)
     if heights.max() > max_height:

@@ -24,7 +24,6 @@
 #                    (x first, then y, then z), applied to the upright pose
 #   mold:            tilted only: true holds the object in a height-field mold shaped to its tilted
 #                    convex hull; false (default) sets it tilted on the table and lets it go
-#   require_upright: whether the object must end upright (default false)
 
 tasks:
   goal_bowl_on_plate:                  # libero_goal task 8 as is, judged by the place check
@@ -57,7 +56,6 @@ tasks:
     object: white_yellow_mug
     surface: flat_stove_1_burner       # the stove's plate, not its knob
     initial_pose: upright
-    require_upright: true
     language: put the yellow and white mug on the stove
 
   mug_lying:
@@ -66,7 +64,6 @@ tasks:
     object: white_yellow_mug
     surface: flat_stove_1_burner
     initial_pose: lying
-    require_upright: true
     language: put the yellow and white mug on the stove
 
   salad_dressing_upright:
@@ -75,7 +72,6 @@ tasks:
     object: new_salad_dressing
     surface: flat_stove_1_burner
     initial_pose: upright
-    require_upright: true
     language: put the salad dressing on the stove
 
   salad_dressing_lying:
@@ -84,7 +80,6 @@ tasks:
     object: new_salad_dressing
     surface: flat_stove_1_burner
     initial_pose: lying
-    require_upright: true
     language: put the salad dressing on the stove
 
   faucet_lying:                        # too big for libero_goal: libero_10 task 2 (stove, frying pan), moka pot swapped
@@ -108,7 +103,6 @@ tasks:
     scene: stove_table
     object: white_yellow_mug
     surface: flat_stove_1_burner
-    require_upright: true
     language: put the yellow and white mug on the stove
 
   table_mug_lying:
@@ -116,14 +110,12 @@ tasks:
     object: white_yellow_mug
     surface: flat_stove_1_burner
     initial_pose: lying
-    require_upright: true
     language: put the yellow and white mug on the stove
 
   table_salad_dressing_upright:
     scene: stove_table
     object: new_salad_dressing
     surface: flat_stove_1_burner
-    require_upright: true
     language: put the salad dressing on the stove
 
   table_salad_dressing_lying:
@@ -131,7 +123,6 @@ tasks:
     object: new_salad_dressing
     surface: flat_stove_1_burner
     initial_pose: lying
-    require_upright: true
     language: put the salad dressing on the stove
 
   table_faucet_lying:
@@ -182,7 +173,6 @@ tasks:
     initial_pose: tilted
     tilt_euler: [90, 0, 0]
     mold: true
-    require_upright: true
     language: put the plate on the stove
 
   table_plate_tilted_cabinet:
@@ -192,7 +182,6 @@ tasks:
     initial_pose: tilted
     tilt_euler: [90, 0, 0]
     mold: true
-    require_upright: true
     language: put the plate on top of the cabinet
 
   table_icosahedron_tilted:

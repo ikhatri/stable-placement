@@ -7,7 +7,7 @@ and BDDL placement regions in 3D, and lets you:
 * Pick the target object (any LIBERO category or custom mesh in ``simulator/meshes/``) and
   add/remove fixtures from the sidebar dropdowns.
 * Edit the language prompt, placement surface, initial pose (``upright`` / ``lying`` /
-  ``tilted`` with Euler angles), mold, and uprightness requirement.
+  ``tilted`` with Euler angles) and mold.
 * Drag fixtures, the target object, and target regions directly in the 3D viewer (and adjust
   their yaw and randomization extents).
 * Write the updated coordinates and scene structure to ``simulator/libero_bddl/scenes/<name>.bddl``
@@ -620,9 +620,6 @@ class LiberoSceneEditor:
                 step=5.0,
             )
             self.chk_mold = gui.add_checkbox("Use Tilt Mold", initial_value=False)
-            self.chk_require_upright = gui.add_checkbox(
-                "Require Upright", initial_value=False
-            )
 
         with gui.add_folder("3. Scene Fixtures & Regions"):
             default_fix = (
@@ -722,7 +719,6 @@ class LiberoSceneEditor:
             else:
                 self.vec_tilt_euler.value = (0.0, 0.0, 0.0)
             self.chk_mold.value = bool(spec.mold)
-            self.chk_require_upright.value = bool(spec.require_upright)
 
             if spec.scene and (SCENES_DIR / f"{spec.scene}.bddl").is_file():
                 self.current_scene_name = spec.scene
@@ -1113,8 +1109,6 @@ class LiberoSceneEditor:
             ]
             if self.chk_mold.value:
                 entry["mold"] = True
-        if self.chk_require_upright.value:
-            entry["require_upright"] = True
         entry["language"] = self.txt_language.value.strip()
 
         upsert_task_in_yaml(TASKS_FILE, task_name, entry)

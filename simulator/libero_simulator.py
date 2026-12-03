@@ -18,6 +18,7 @@ The policy is loaded once for all tasks. Each run writes ``<--out>/<timestamp>/<
 import argparse
 import json
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -61,6 +62,7 @@ from libero_place_criteria import (
     PlaceCriteria,
     arena_body,
     collision_points,
+    region_site,
     subtree_bodies,
     surface_height_below,
     touching,
@@ -74,7 +76,14 @@ from libero_tasks import (
     load_tasks,
     prepare_task,
 )
-from tilt_mold import MOLD_GAP, MOLD_LIFT, euler_to_quat, fit_mold
+from tilt_mold import (
+    MOLD_GAP,
+    MOLD_HEIGHT_FRACTION,
+    MOLD_LIFT,
+    euler_to_quat,
+    fit_mold,
+)
+from trajectory_recorder import TrajectoryRecorder
 
 from policy.pi05_stable import (
     CustomPI05Policy,
@@ -83,6 +92,12 @@ from policy.pi05_stable import (
     make_unnorm,
     read_obj_rot,
 )
+
+# Fixture categories whose collision geoms LIBERO gives soft contacts with a margin; reset swaps in
+# MuJoCo's default contact parameters (CustomLiberoEnv._stiffen_soft_fixture_contacts).
+SOFT_CONTACT_FIXTURES = ("microwave",)
+DEFAULT_SOLIMP = (0.9, 0.95, 0.001, 0.5, 2.0)
+DEFAULT_SOLREF = (0.02, 1.0)
 
 
 def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -116,9 +131,9 @@ class CustomLiberoEnv(LiberoEnv):
       (rotated 90 degrees about world y and lowered onto the table), or ``"tilted"`` (rotated by
       the ``tilt_euler`` angles, then held by the ``mold`` fixture shaped under it if there is one,
       see :mod:`tilt_mold`, or else lowered onto the table and let go),
-    * reports ``info["is_success"]`` only once the object is *placed*, as judged by
-      ``libero_place_criteria.PlaceChecker``, keeping LIBERO's own goal check in
-      ``info["bddl_success"]``, and
+    * reports the place conditions of ``libero_place_criteria.PlaceChecker`` at every step in
+      ``info["place_conditions"]`` (success is judged from them by :func:`run_episode`), and moves
+      LIBERO's own goal check to ``info["bddl_success"]``, and
     * with ``multiccd=True`` (for meshes from ``simulator/meshes/``) enables MuJoCo's multi-point
       convex collision: by default a mesh gets one contact point per touching pair, so a
       polyhedron resting on a face wobbles forever and never counts as at rest.
@@ -134,6 +149,7 @@ class CustomLiberoEnv(LiberoEnv):
         initial_pose: str = "upright",
         tilt_euler: tuple[float, float, float] | None = None,
         mold: str | None = None,
+        mold_height_fraction: float | None = None,
         multiccd: bool = False,
         **kwargs: Any,
     ):
@@ -150,6 +166,7 @@ class CustomLiberoEnv(LiberoEnv):
         self.initial_pose = initial_pose
         self.tilt_euler = tilt_euler
         self.mold = mold
+        self.mold_height_fraction = mold_height_fraction
         self.multiccd = multiccd
         self.place_checker = PlaceChecker(place_object, place_criteria)
 
@@ -185,28 +202,49 @@ class CustomLiberoEnv(LiberoEnv):
             self.sim_env.sim.model.opt.enableflags |= int(
                 mujoco.mjtEnableBit.mjENBL_MULTICCD
             )
+        self._stiffen_soft_fixture_contacts()
         self._lay_region_on_table()
         self.place_checker.reset(up_axis=self._set_initial_pose())
         for _ in range(self.num_steps_wait):
             raw_obs, _, _, _ = self._env.step(get_libero_dummy_action())
         for robot in self._env.robots:
             robot.controller.use_delta = self.control_mode == "relative"
-        return self._format_raw_obs(raw_obs), {"is_success": False}
+        return self._format_raw_obs(raw_obs), {}
 
     def step(
         self, action: np.ndarray
     ) -> tuple[dict, float, bool, bool, dict[str, Any]]:
-        """Step the env, replacing LIBERO's success with the place check."""
+        """Step the env; report the place conditions instead of LIBERO's success."""
         observation, reward, _, truncated, info = super().step(action)
-        success, conditions = self.place_checker.update(self.sim_env)
-        info.update(
-            bddl_success=bool(info["is_success"]),  # LIBERO returns a numpy bool
-            is_success=success,
-            place_conditions=conditions,
-        )
+        info["bddl_success"] = bool(
+            info.pop("is_success")
+        )  # LIBERO returns a numpy bool
+        info["place_conditions"] = self.place_checker.conditions(self.sim_env)
         # LIBERO's own `done` is its BDDL goal check (bddl_base_domain.step), so it must not end the
-        # episode; only the place check does. The step limit is the rollout loop's.
-        return observation, reward, success, truncated, info
+        # episode. run_episode decides when it ends and whether it succeeded.
+        return observation, reward, False, truncated, info
+
+    def _stiffen_soft_fixture_contacts(self) -> None:
+        """Give the collision geoms of soft-contact fixtures (see :data:`SOFT_CONTACT_FIXTURES`)
+        MuJoCo's default contact parameters.
+
+        LIBERO's microwave collides with ``margin=0.001``, ``solimp=".8 .9 .01"`` and
+        ``solref=".02 1"``: an object resting on its top jitters (angular speed spikes of ~0.5 rad/s
+        every few steps), so it never stays at rest long enough for the place check. A hard reset
+        rebuilds the MuJoCo model, so this runs on every reset.
+        """
+        model = self.sim_env.sim.model
+        for fixture in self.sim_env.fixtures_dict.values():
+            if fixture.category_name not in SOFT_CONTACT_FIXTURES:
+                continue
+            bodies = subtree_bodies(model, fixture.root_body)
+            for geom in range(model.ngeom):
+                if model.geom_bodyid[geom] in bodies and (
+                    model.geom_contype[geom] or model.geom_conaffinity[geom]
+                ):
+                    model.geom_solimp[geom] = DEFAULT_SOLIMP
+                    model.geom_solref[geom] = DEFAULT_SOLREF
+                    model.geom_margin[geom] = 0.0
 
     def _lay_region_on_table(self) -> None:
         """Make the target region, if the place surface is one, a thin patch on the visible table top.
@@ -215,9 +253,7 @@ class CustomLiberoEnv(LiberoEnv):
         living-room table is below the visible top. Sites never collide, so this only changes looks.
         """
         model, data = self.sim_env.sim.model, self.sim_env.sim.data
-        site = mujoco.mj_name2id(
-            model._model, mujoco.mjtObj.mjOBJ_SITE, self.place_checker.criteria.surface
-        )
+        site = region_site(self.sim_env, self.place_checker.criteria.surface)
         if site < 0:
             return
         table_bodies = subtree_bodies(model, arena_body(self.sim_env))
@@ -294,6 +330,9 @@ class CustomLiberoEnv(LiberoEnv):
                 subtree_bodies(model, mold.root_body),
                 collision_points(sim_env, obj_bodies),
                 floor_z,
+                height_fraction=MOLD_HEIGHT_FRACTION
+                if self.mold_height_fraction is None
+                else self.mold_height_fraction,
             )
         return up_axis
 
@@ -303,17 +342,34 @@ class EpisodeResult:
     """Outcome of one rollout.
 
     ``bddl_success`` is LIBERO's own goal check and ``place_conditions`` the place conditions, both
-    at the last step.
+    at the last step. ``grasped`` is whether :class:`GraspDetector` ever saw the object held (when
+    stability guidance turns on), and ``grasp_step`` the first step it did, or ``None``.
+
+    ``success`` is judged by :func:`run_episode`: placed over the whole window after the release.
+    ``release_step`` is the first step of the gripper's lasting release after the grasp,
+    ``success_window`` the ``[first, last]`` state success was judged over,
+    ``tilt_at_release_deg`` the object's tilt from upright then and ``final_tilt_deg`` its tilt
+    ``--settle-seconds`` later (``None`` without a release), and ``end_tilt_deg`` its tilt at the
+    episode's last step, release or not. ``trajectory`` is the episode's ``.npz`` with
+    ``--save-traj`` (see :mod:`trajectory_recorder`).
     """
 
     episode: int
     seed: int
     success: bool
     steps: int
+    grasped: bool
+    grasp_step: int | None
     video: str | None
     final_object_pose: dict[str, list[float]]
     bddl_success: bool
     place_conditions: dict[str, bool | float]
+    trajectory: str | None = None
+    release_step: int | None = None
+    success_window: list[int] | None = None
+    tilt_at_release_deg: float | None = None
+    final_tilt_deg: float | None = None
+    end_tilt_deg: float | None = None
 
 
 @dataclass
@@ -403,6 +459,7 @@ def make_libero_env(
         initial_pose=spec.initial_pose,
         tilt_euler=spec.tilt_euler,
         mold=prepared.mold,
+        mold_height_fraction=spec.mold_height_fraction,
         # Several contact points per pair: a mesh on a face, or any object in its mold, holds still.
         multiccd=spec.is_mesh or prepared.mold is not None,
         task_suite=get_suite(prepared.suite),
@@ -506,19 +563,49 @@ def run_episode(
     guidance_scale: float,
     grasp_min_force: float = 0.1,
     grasp_hold_steps: int = 3,
-) -> tuple[bool, int, list[np.ndarray], dict[str, Any]]:
-    """Roll out one episode; return (success, steps taken, rendered frames, last step's info).
+    traj_path: Path | None = None,
+    settle_steps: int = 40,
+    stable_steps: int = 20,
+    control_freq: float = 20.0,
+    traj_meta: dict[str, Any] | None = None,
+) -> tuple[bool, int, int | None, list[np.ndarray], dict[str, Any], dict[str, Any]]:
+    """Roll out one episode.
+
+    Returns:
+        Success, steps taken, the first step the object was held (``None`` if never), the rendered
+        frames, the last step's info, and the episode summary: ``release_step``,
+        ``success_window`` ``[first, last]`` state judged (``None`` without a release),
+        ``tilt_at_release_deg``, ``final_tilt_deg``, ``end_tilt_deg``.
 
     Stability guidance is on only while :class:`GraspDetector` says the object is held, with
-    ``grasp_min_force`` and ``grasp_hold_steps``. The episode ends at the first step the env
-    reports success, as in ``lerobot-eval``.
+    ``grasp_min_force`` and ``grasp_hold_steps``.
+
+    The release is the first of ``grasp_hold_steps`` steps in a row, after the grasp, in which the
+    gripper does not touch the object. The episode then runs ``settle_steps`` more steps, with the
+    policy acting as usual (a release late in the episode extends it past ``max_steps``); without
+    a release it ends at ``max_steps`` and fails. It **succeeds** if the object counts as placed
+    (:meth:`PlaceChecker.placed`: on the surface, released, at rest, on a stable face) at every
+    state of the last ``stable_steps`` before the end, i.e. states ``release + settle_steps -
+    stable_steps`` to ``release + settle_steps``: the first ``settle_steps - stable_steps`` steps
+    after the release are left for the object to land.
+
+    With ``traj_path``, every step is recorded by :class:`TrajectoryRecorder` and saved there;
+    ``traj_meta`` (e.g. the task's name) is added to its ``meta_json``.
     """
+    if not 0 < stable_steps <= settle_steps:
+        raise ValueError("need 0 < stable_steps <= settle_steps")
     env_preprocessor, env_postprocessor, preprocessor, postprocessor = pipelines
+    set_seed(seed)
     observation, info = env.reset(seed=seed)
     policy.reset()
 
     # load the selected object's mesh from the env (also instantiates StabilityGuidance)
     policy.load_mesh(env)
+    # the success check needs the stable faces the stability model predicts
+    env.place_checker.set_stable_faces(
+        policy.stability_guidance.face_normals.numpy(),
+        policy.stability_guidance.down.numpy(),
+    )
     # pre-calculate robot finger ids for contact check
     policy.setup_contact_check(env)
     grasp = GraspDetector(
@@ -530,9 +617,24 @@ def run_episode(
     # so our actions are in cartesian space
     unnorm = make_unnorm(postprocessor)
 
+    recorder = None
+    if traj_path is not None:
+        recorder = TrajectoryRecorder(env, policy, unnorm, control_freq)
+        recorder.record_state(0)
+    release_step = None
+    release_streak = 0
+    # place conditions per state (index 0: after reset)
+    conditions = [env.place_checker.conditions(env.sim_env)]
+
     frames = [env.render()]
     step = 0
-    for step in range(1, max_steps + 1):
+    end_step = max_steps
+    while step < end_step:
+        step += 1
+        grasped = grasp.update()
+        if grasped and first_grasp_step is None:
+            first_grasp_step = step
+            print(f"  held from step {step}: stability guidance on")
         # Same conversion as LocalVectorEnv + rollout(): canonical keys, batch of 1, tensors.
         batch = canonical_observation(observation)
         batch = prepare_canonical_observation(
@@ -541,13 +643,7 @@ def run_episode(
         batch["task"] = [instruction]
         batch = preprocessor(env_preprocessor(batch))
 
-        grasped = grasp.update()
         if grasped:
-            if first_grasp_step is None:
-                first_grasp_step = step
-                print(f"  held from step {step}: stability guidance on")
-            policy.set_guidance(None)
-
             # Example: EE Orientation Guidance
             # R_target = Rot.from_euler("xyz", [150, 0, 0], degrees=True).as_matrix()
             # R_cur = read_eef_rot(env.sim_env)
@@ -572,18 +668,93 @@ def run_episode(
         else:
             policy.set_guidance(None)
 
+        new_chunk = recorder is not None and len(policy._action_queue) == 0
+        if new_chunk:
+            policy.model.denoise_log = []
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            start = time.perf_counter()
         with torch.no_grad():
             action = transition_to_policy_action(
                 policy_output_to_transition(policy.select_action(batch))
             )
+        if new_chunk:
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            latency_ms = (time.perf_counter() - start) * 1e3
+            recorder.record_call(
+                step,
+                latency_ms,
+                grasped and guidance_scale != 0.0,
+                policy.model.denoise_log,
+            )
+            policy.model.denoise_log = None
         action = env_postprocessor({ACTION: postprocessor(action)})[ACTION]
-        observation, _, terminated, _, info = env.step(action_to_numpy(action))
+        action_np = action_to_numpy(action)
+
+        observation, _, _, _, info = env.step(action_np)
         frames.append(env.render())
-        if info["is_success"]:
-            return True, step, frames, info
-        if terminated:
-            break
-    return False, step, frames, info
+        conditions.append(info["place_conditions"])
+        if recorder is not None:
+            recorder.record_action(action_np, grasped)
+            recorder.record_state(step, info["place_conditions"])
+        if first_grasp_step is not None and release_step is None:
+            release_streak = (
+                release_streak + 1 if info["place_conditions"]["released"] else 0
+            )
+            if release_streak >= grasp_hold_steps:
+                release_step = step - grasp_hold_steps + 1
+                end_step = release_step + settle_steps
+                print(
+                    f"  released at step {release_step}: running {settle_steps} more steps"
+                )
+
+    def tilt_at(state: int | None) -> float | None:
+        return None if state is None else float(conditions[state]["tilt_deg"])
+
+    window = None
+    success = False
+    if release_step is not None and step >= release_step + settle_steps:
+        last = release_step + settle_steps
+        window = [last - stable_steps, last]
+        success = all(
+            PlaceChecker.placed(conditions[i]) for i in range(window[0], last + 1)
+        )
+    extra: dict[str, Any] = {
+        "release_step": release_step,
+        "success_window": window,
+        "tilt_at_release_deg": tilt_at(release_step),
+        "final_tilt_deg": tilt_at(
+            None if release_step is None else release_step + settle_steps
+        ),
+        "end_tilt_deg": tilt_at(step),
+    }
+    if recorder is not None:
+        recorder.save(
+            traj_path,
+            {
+                **(traj_meta or {}),
+                "task_instruction": instruction,
+                "object": env.place_object,
+                "goal": env.place_checker.criteria.surface,
+                "seed": seed,
+                "guidance_scale": guidance_scale,
+                "n_action_steps": policy.config.n_action_steps,
+                "chunk_size": policy.config.chunk_size,
+                "num_inference_steps": policy.config.num_inference_steps,
+                "control_freq": control_freq,
+                "max_steps": max_steps,
+                "settle_steps": settle_steps,
+                "stable_steps": stable_steps,
+                "max_face_angle_deg": env.place_checker.criteria.max_face_angle_deg,
+                "steps": step,
+                "grasp_step": first_grasp_step,
+                "success": success,
+                **extra,
+            },
+        )
+        print(f"  trajectory saved to {traj_path}")
+    return success, step, first_grasp_step, frames, info, extra
 
 
 def run_task(
@@ -603,9 +774,7 @@ def run_task(
         bddl_path.write_text(prepared.bddl_text)
         bddl_file = str(bddl_path.resolve())
     max_steps = args.max_steps or TASK_SUITE_MAX_STEPS.get(prepared.suite, 500)
-    criteria = PlaceCriteria(
-        surface=prepared.surface, require_upright=spec.require_upright
-    )
+    criteria = PlaceCriteria(surface=prepared.surface)
     env, env_cfg = make_libero_env(prepared, spec, bddl_file, max_steps, criteria)
     env_preprocessor, env_postprocessor = make_env_pre_post_processors(
         env_cfg=env_cfg, policy_cfg=policy.config
@@ -639,7 +808,8 @@ def run_task(
         with torch.no_grad():
             for episode in range(args.n_episodes):
                 seed = args.seed + episode
-                success, steps, frames, info = run_episode(
+                traj_path = out_dir / f"ep{episode}.npz" if args.save_traj else None
+                success, steps, grasp_step, frames, info, extra = run_episode(
                     env,
                     policy,
                     pipelines,
@@ -649,6 +819,17 @@ def run_task(
                     args.guidance_scale,
                     args.grasp_min_force,
                     args.grasp_hold_steps,
+                    traj_path=traj_path,
+                    settle_steps=round(args.settle_seconds * env_cfg.fps),
+                    stable_steps=round(args.stable_seconds * env_cfg.fps),
+                    control_freq=env_cfg.fps,
+                    traj_meta={
+                        "task": name,
+                        "episode": episode,
+                        "suite": prepared.suite,
+                        "tasks_file": str(args.tasks_file),
+                        "checkpoint": args.checkpoint,
+                    },
                 )
                 video = None
                 if not args.no_video:
@@ -660,10 +841,14 @@ def run_task(
                     seed=seed,
                     success=success,
                     steps=steps,
+                    grasped=grasp_step is not None,
+                    grasp_step=grasp_step,
                     video=video,
                     final_object_pose=env.object_pose(prepared.place_object),
                     bddl_success=info.get("bddl_success", False),
                     place_conditions=info.get("place_conditions", {}),
+                    trajectory=None if traj_path is None else str(traj_path),
+                    **extra,
                 )
                 summary.episodes.append(result)
                 conditions = {
@@ -730,6 +915,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--no-video", action="store_true", help="skip writing MP4s")
+    parser.add_argument(
+        "--save-traj",
+        action="store_true",
+        help="record every step to ep<k>.npz (see simulator/trajectory_recorder.py)",
+    )
+    parser.add_argument(
+        "--settle-seconds",
+        type=float,
+        default=2.0,
+        help="how long the episode runs after the release (past --max-steps if needed)",
+    )
+    parser.add_argument(
+        "--stable-seconds",
+        type=float,
+        default=1.0,
+        help="success: the object must stay placed (on the surface, released, at rest, on a "
+        "stable face) over the last this-many seconds of --settle-seconds",
+    )
     parser.add_argument("--out", type=Path, default=Path("outputs/libero"))
     return parser
 

@@ -83,11 +83,13 @@ MUJOCO_GL=egl uv run python simulator/libero_simulator.py mug_lying icosahedron 
 
 Options: `--checkpoint` (an HF repo id or a local `pretrained_model` dir, default `lerobot/pi05_libero_finetuned`), `--n-episodes` (default 5), `--seed` (episode *k* uses seed + *k*, default 1000), `--max-steps`, `--tasks-file`, `--out` (default `outputs/libero`), `--no-video`.
 
-**Success.** A task succeeds only when the object is *placed*. All of these must hold for 10 consecutive steps (0.5 s):
+**Success.** An episode runs until 2 s (`--settle-seconds`) after the robot releases the object, with the policy acting as usual. The release is the first of 3 steps in a row, after the grasp, in which the gripper does not touch the object; it may extend the episode past `--max-steps`. Without a release the episode fails at `--max-steps`.
+
+The episode succeeds if the object is *placed* at every step of the last 1 s (`--stable-seconds`) of that time, i.e. from 1 s to 2 s after the release; the first second is left for it to land. A step counts as placed when all of these hold:
 - the object touches the `surface`, doesn't touch the table or floor, and its centre is over the surface
 - the gripper doesn't touch it
 - it is at rest (speed below 2 cm/s and 0.3 rad/s)
-- if `require_upright`, it is tilted less than 15° from its upright pose
+- it rests on one of its stable faces: the gravity direction in its body frame is within 15° of a stable face's normal, as the stability model predicts them. Any stable face counts, not only the upright one.
 
 The thresholds are in `PlaceCriteria` in [`simulator/libero_place_criteria.py`](simulator/libero_place_criteria.py). To evaluate stock LIBERO tasks unchanged with LIBERO's own success check, use `lerobot-eval` (step 4).
 
@@ -125,13 +127,12 @@ tasks:
     object: icosahedron.obj
     language: put the icosahedron on the plate
 
-  mug_lying:                         # start lying, must end upright on the stove's plate
+  mug_lying:                         # start lying, place it on the stove's plate
     suite: libero_goal
     task_id: 1
     object: white_yellow_mug
     surface: flat_stove_1_burner
     initial_pose: lying              # upright (as LIBERO places it) | lying (rotated 90° about world y) | tilted (see below)
-    require_upright: true
     language: put the yellow and white mug on the stove
 ```
 
@@ -151,7 +152,6 @@ A task can also use a scene of our own instead of `suite`/`task_id`: `scene: <na
     object: white_yellow_mug           # required
     surface: flat_stove_1_burner       # required
     initial_pose: lying
-    require_upright: true
     language: put the yellow and white mug on the stove
 ```
 

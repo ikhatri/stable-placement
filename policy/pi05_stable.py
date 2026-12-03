@@ -1,3 +1,4 @@
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -25,8 +26,30 @@ class Guidance:
     normalize_grad: bool = True
 
 
+@dataclass
+class DenoiseRecord:
+    """What one flow-matching denoising step saw and did, for trajectory logging.
+
+    ``a_hat`` is the one-step clean-action estimate ``x_t - t * v_t`` in the policy's normalized
+    action space, shape ``(H, D)``. The guidance fields are ``nan`` when guidance was off.
+    """
+
+    t: float
+    a_hat: np.ndarray
+    v_norm: float
+    cost: float = float("nan")
+    grad_norm: float = float("nan")  # ||d cost / d a_hat|| before clipping
+    clip_factor: float = float("nan")  # the raw gradient was divided by this
+    guidance_norm: float = float(
+        "nan"
+    )  # ||scale * grad / max(t, t_min)||, added to v_t
+    guidance_ms: float = 0.0  # wall time of the guidance computation
+
+
 class GuidedPI05Pytorch(PI05Pytorch):
     guidance: Guidance | None = None
+    # Set to a list to have every denoise_step append a DenoiseRecord; None disables logging.
+    denoise_log: list[DenoiseRecord] | None = None
 
     @dltyped()
     def denoise_step(
@@ -36,23 +59,44 @@ class GuidedPI05Pytorch(PI05Pytorch):
         x_t: Annotated[torch.Tensor, FloatTensor["1 H D"]],
         timestep: Annotated[torch.Tensor, FloatTensor["1"]],
     ) -> Annotated[torch.Tensor, FloatTensor["1 H D"]]:
+        """Predict the flow velocity and, if guidance is set, add the guidance gradient.
 
+        When ``denoise_log`` is a list, appends a :class:`DenoiseRecord` per call.
+        """
         v_t = super().denoise_step(prefix_pad_masks, past_key_values, x_t, timestep)
         g = self.guidance
+        t = timestep.reshape(-1, 1, 1).float()
+        record = None
+        if self.denoise_log is not None:
+            a_hat_log = x_t.float() - t * v_t.float()
+            record = DenoiseRecord(
+                t=float(timestep.item()),
+                a_hat=a_hat_log[0].detach().cpu().numpy(),
+                v_norm=float(v_t.float().norm().item()),
+            )
+            self.denoise_log.append(record)
         if g is None or g.scale == 0.0:
             return v_t
 
-        t = timestep.reshape(-1, 1, 1).float()
+        start = time.perf_counter()
         with torch.enable_grad():  # sample_actions runs under no_grad
             a_hat = (x_t.float() - t * v_t.float()).detach().requires_grad_(True)
             cost = g.cost_fn(a_hat).sum()
             (grad,) = torch.autograd.grad(cost, a_hat)
+        grad_norm = grad.flatten(1).norm(dim=1).max().item()
+        clip_factor = 1.0
         if g.normalize_grad:
             # grad = grad / (grad.flatten(1).norm(dim=1).view(-1, 1, 1) + 1e-8)
-            grad = grad / max(
-                1.0, grad.flatten(1).norm(dim=1).max().item()
-            )  # clip, don't normalize
-        v_guided = v_t.float() + g.scale * grad / t.clamp_min(g.t_min)
+            clip_factor = max(1.0, grad_norm)
+            grad = grad / clip_factor  # clip, don't normalize
+        guidance_term = g.scale * grad / t.clamp_min(g.t_min)
+        v_guided = v_t.float() + guidance_term
+        if record is not None:
+            record.cost = float(cost.item())
+            record.grad_norm = grad_norm
+            record.clip_factor = clip_factor
+            record.guidance_norm = float(guidance_term.norm().item())
+            record.guidance_ms = (time.perf_counter() - start) * 1e3
         return v_guided.to(v_t.dtype)
 
 
