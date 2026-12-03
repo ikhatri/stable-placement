@@ -1,0 +1,68 @@
+# Our selected tasks, copied from the per-scene task files:
+#   maraca_paddle_short_085_shelf_right_t25 (shapes_maraca_scenes_tasks.yaml): short-handle paddle maraca at 0.85 size,
+#     tilted 25 deg in its mold (settles ~31-33 deg), on top of the shelf, starting 10 cm right in the agent view.
+#   pig_30_60_right (shapes_microwave_tasks.yaml): pig tilted [30, 60, 0] in its mold, on top of the microwave,
+#     starting 15 cm right in the agent view.
+#   leaning_vase (shapes_tray_tilt_tasks.yaml): leaning vase tilted [-26.2, 30.7, 0] in its mold, into the front tray.
+#   snowman (shapes_box_tasks.yaml): snowman tilted 30 deg in its mold, on top of the white storage box at the front.
+#   table_salad_dressing_tilted (tasks.yaml): salad dressing tilted in its mold, onto the stove.
+tasks:
+  maraca_paddle_short_085_shelf_right_t25:
+    scene: shelf_right_table
+    surface: wooden_two_layer_shelf_1
+    language: put the object on top of the shelf
+    mesh_size: 0.085
+    initial_pose: tilted
+    mold: true
+    object: shapes/shape_maraca_paddle_short.obj
+    tilt_euler:
+    - 25.0
+    - 0.0
+    - 0.0
+  pig_30_60_right:
+    scene: microwave_right_table
+    object: shapes/shape_pig.obj
+    mesh_size: 0.1
+    surface: microwave_1
+    initial_pose: tilted
+    language: put the object on top of the microwave
+    tilt_euler:
+    - 30.0
+    - 60.0
+    - 0.0
+    mold: true
+  leaning_vase:
+    scene: tray_table
+    object: shapes/shape_leaning_vase.obj
+    mesh_size: 0.1
+    surface: wooden_tray_1
+    initial_pose: tilted
+    language: put the object in the tray
+    tilt_euler:
+    - -26.2
+    - 30.7
+    - 0.0
+    mold: true
+  snowman:
+    scene: box_front_table
+    surface: white_storage_box_1
+    language: put the object on top of the white box
+    mesh_size: 0.1
+    initial_pose: tilted
+    mold: true
+    object: shapes/shape_snowman.obj
+    tilt_euler:
+    - 30.0
+    - 0.0
+    - 0.0
+  table_salad_dressing_tilted:
+    scene: stove_table
+    object: new_salad_dressing
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    tilt_euler:
+    - 45
+    - 0
+    - 0
+    mold: true
+    language: put the salad dressing on the stove

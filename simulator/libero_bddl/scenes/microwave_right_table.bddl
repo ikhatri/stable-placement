@@ -1,0 +1,58 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+; As microwave_table, but the object (and its mold) starts 15 cm further right in the agent view (-y).
+  (:language $language)
+    (:regions
+;     The microwave (24 x 17 cm top, 20 cm tall) at the front of the table, where
+;     tray_table has its tray and box_front_table its box. The object goes on its top (top_side).
+;     It is a fixture, so it has no joint and the robot cannot push it around.
+      (microwave_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 0.175 -0.025 0.225)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (object_init_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 -0.275 -0.025 -0.225)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (top_side
+          (:target microwave_1)
+      )
+    )
+
+  (:fixtures
+    living_room_table - living_room_table
+    microwave_1 - microwave
+  )
+
+  (:objects
+    $instance - $category
+  )
+
+  (:obj_of_interest
+    $instance
+  )
+
+  (:init
+    (On microwave_1 living_room_table_microwave_region)
+    (On $instance living_room_table_object_init_region)
+  )
+
+  (:goal
+    (And (On $instance microwave_1_top_side))
+  )
+
+)

@@ -1,0 +1,57 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language $language)
+    (:regions
+;     The white storage box (13 x 12 cm top, 14 cm tall) at the front of the table, where
+;     tray_table has its tray (box_table has it at the back, where stove_table has its stove).
+;     It is a fixture, so it has no joint and the robot cannot push it around.
+      (white_storage_box_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 0.175 -0.025 0.225)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (object_init_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 -0.125 -0.025 -0.075)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (top_side
+          (:target white_storage_box_1)
+      )
+    )
+
+  (:fixtures
+    living_room_table - living_room_table
+    white_storage_box_1 - white_storage_box
+  )
+
+  (:objects
+    $instance - $category
+  )
+
+  (:obj_of_interest
+    $instance
+  )
+
+  (:init
+    (On white_storage_box_1 living_room_table_white_storage_box_region)
+    (On $instance living_room_table_object_init_region)
+  )
+
+  (:goal
+    (And (On $instance white_storage_box_1_top_side))
+  )
+
+)

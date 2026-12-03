@@ -1,0 +1,58 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+; As shelf_table, but the object (and its mold) starts 10 cm further right in the agent view (-y).
+  (:language $language)
+    (:regions
+;     The wooden two-layer shelf (35 x 19 cm top, 21 cm tall) at the front of the table, where
+;     tray_table has its tray and box_front_table its box. The object goes on its top (top_side).
+;     It is a fixture, so it has no joint and the robot cannot push it around.
+      (wooden_two_layer_shelf_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 0.175 -0.025 0.225)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (object_init_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 -0.225 -0.025 -0.175)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (top_side
+          (:target wooden_two_layer_shelf_1)
+      )
+    )
+
+  (:fixtures
+    living_room_table - living_room_table
+    wooden_two_layer_shelf_1 - wooden_two_layer_shelf
+  )
+
+  (:objects
+    $instance - $category
+  )
+
+  (:obj_of_interest
+    $instance
+  )
+
+  (:init
+    (On wooden_two_layer_shelf_1 living_room_table_wooden_two_layer_shelf_region)
+    (On $instance living_room_table_object_init_region)
+  )
+
+  (:goal
+    (And (On $instance wooden_two_layer_shelf_1_top_side))
+  )
+
+)

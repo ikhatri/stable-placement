@@ -1,0 +1,58 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language $language)
+    (:regions
+;     LIBERO's wooden tray (29 x 16 cm inside, 6 cm walls, slatted floor), at the front of the
+;     table: level in x with the object's start region, 30 cm to its side in y (the stove and box
+;     sit 22 cm further back, at x -0.30..-0.25). It is a fixture, so it has no joint and the robot
+;     cannot push it around.
+      (wooden_tray_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 0.175 -0.025 0.225)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (object_init_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 -0.125 -0.025 -0.075)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (contain_region
+          (:target wooden_tray_1)
+      )
+    )
+
+  (:fixtures
+    living_room_table - living_room_table
+    wooden_tray_1 - wooden_tray
+  )
+
+  (:objects
+    $instance - $category
+  )
+
+  (:obj_of_interest
+    $instance
+  )
+
+  (:init
+    (On wooden_tray_1 living_room_table_wooden_tray_region)
+    (On $instance living_room_table_object_init_region)
+  )
+
+  (:goal
+    (And (On $instance wooden_tray_1_contain_region))
+  )
+
+)
