@@ -20,16 +20,31 @@
 ## 4 · Resting Rigid Bodies
 <!-- slide: slide-lqvo2vj0 -->
 
+Resting rigid bodies provides a differentiable solver which creates a "score field" for stability, indicating which faces/orientations of the object are most stable
+
 ---
 
 ## 5 · With Stable Guidance
 <!-- slide: slide-o74uhiwx-93c7 -->
 
-* Dropping the plate or knocking it against the objects is very suboptimal
+* with guidance you can see the robot choose actions to tilt the plate before putting it down
+* gripper gets in the way on the stove
 
 ---
 
 ## 6 · Unseen objects!
 <!-- slide: slide-4p0dg5hz-93c7 -->
 
-* Dropping the plate or knocking it against the objects is very suboptimal
+* Because our method is training free and only requires the mesh, it can generalize well to unseen objects
+
+---
+
+## 7 · Success!
+<!-- slide: slide-ay315zjj-d4fb -->
+
+* Metrics = task success & objects not falling over after placement
+
+---
+
+## 8 · Questions?
+<!-- slide: slide-yc2c4t65-cdd3 -->
