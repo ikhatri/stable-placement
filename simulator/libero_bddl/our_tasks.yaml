@@ -6,6 +6,8 @@
 #   leaning_vase (shapes_tray_tilt_tasks.yaml): leaning vase tilted [-26.2, 30.7, 0] in its mold, into the front tray.
 #   snowman (shapes_box_tasks.yaml): snowman tilted 30 deg in its mold, on top of the white storage box at the front.
 #   table_salad_dressing_tilted (tasks.yaml): salad dressing tilted in its mold, onto the stove.
+#   From search1 (y-axis tilts [0, b, 0], mold check 71872): microwave__amphora_vase_y30, box__gourd_vase_y45,
+#     stove__lamp_y15, box__prettytron_vase_y60.
 tasks:
   maraca_paddle_short_085_shelf_right_t25:
     scene: shelf_right_table
@@ -66,3 +68,51 @@ tasks:
     - 0
     mold: true
     language: put the salad dressing on the stove
+  microwave__amphora_vase_y30:
+    scene: microwave_right_table
+    object: shapes/shape_amphora_vase.obj
+    mesh_size: 0.1
+    surface: microwave_1
+    initial_pose: tilted
+    language: put the object on top of the microwave
+    tilt_euler:
+    - 0.0
+    - 30.0
+    - 0.0
+    mold: true
+  box__gourd_vase_y45:
+    scene: box_front_table
+    object: shapes/shape_gourd_vase.obj
+    mesh_size: 0.1
+    surface: white_storage_box_1
+    initial_pose: tilted
+    language: put the object on top of the white box
+    tilt_euler:
+    - 0.0
+    - 45.0
+    - 0.0
+    mold: true
+  stove__lamp_y15:
+    scene: stove_table
+    object: shapes/shape_lamp.obj
+    mesh_size: 0.1
+    surface: flat_stove_1_burner
+    initial_pose: tilted
+    language: put the object on the stove
+    tilt_euler:
+    - 0.0
+    - 15.0
+    - 0.0
+    mold: true
+  box__prettytron_vase_y60:
+    scene: box_front_table
+    object: shapes/shape_prettytron_vase.obj
+    mesh_size: 0.1
+    surface: white_storage_box_1
+    initial_pose: tilted
+    language: put the object on top of the white box
+    tilt_euler:
+    - 0.0
+    - 60.0
+    - 0.0
+    mold: true
