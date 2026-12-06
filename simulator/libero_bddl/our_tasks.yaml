@@ -116,3 +116,39 @@ tasks:
     - 60.0
     - 0.0
     mold: true
+  tray__wine_glass_180_30:
+    scene: tray_table
+    object: shapes/shape_wine_glass.obj
+    mesh_size: 0.1
+    surface: wooden_tray_1
+    initial_pose: tilted
+    language: put the object in the tray
+    tilt_euler:
+    - 180.0
+    - 30.0
+    - 0.0
+    mold: true
+  tray__brown_bear_180:
+    scene: tray_table
+    object: shapes/shape_brown_bear.obj
+    mesh_size: 0.1
+    surface: wooden_tray_1
+    initial_pose: tilted
+    language: put the object in the tray
+    tilt_euler:
+    - 180.0
+    - 0.0
+    - 0.0
+    mold: true
+  box__toadstool_150:
+    scene: box_front_table
+    object: shapes/shape_toadstool.obj
+    mesh_size: 0.1
+    surface: white_storage_box_1
+    initial_pose: tilted
+    language: put the object on top of the white box
+    tilt_euler:
+    - 150.0
+    - 0.0
+    - 0.0
+    mold: true
