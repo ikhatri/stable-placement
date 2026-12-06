@@ -152,3 +152,25 @@ tasks:
     - 0.0
     - 0.0
     mold: true
+  plate_box_x60_closer:
+    scene: box_table_closer
+    object: plate
+    surface: white_storage_box_1_top_side
+    initial_pose: tilted
+    language: put the plate on top of the white box
+    tilt_euler:
+    - 60.0
+    - 0.0
+    - 0.0
+    mold: true
+  white_bowl_microwave_x30:
+    scene: microwave_table
+    object: white_bowl
+    surface: microwave_1_top_side
+    initial_pose: tilted
+    language: put the white bowl on top of the microwave
+    tilt_euler:
+    - 30.0
+    - 0.0
+    - 0.0
+    mold: true

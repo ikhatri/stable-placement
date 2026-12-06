@@ -1,0 +1,56 @@
+; box_table.bddl with the white storage box moved 5.6 cm toward the object (box_region y 0.175-0.225 ->
+; 0.1193-0.1693), the same shift as short_cabinet_table_closer.bddl.
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language $language)
+    (:regions
+      (box_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 0.1193 -0.025 0.1693)
+            )
+          )
+          (:yaw_rotation (
+              (3.141592653589793 3.141592653589793)
+            )
+          )
+      )
+      (object_init_region
+          (:target living_room_table)
+          (:ranges (
+              (-0.075 -0.125 -0.025 -0.075)
+            )
+          )
+          (:yaw_rotation (
+              (0.0 0.0)
+            )
+          )
+      )
+      (top_side
+          (:target white_storage_box_1)
+      )
+    )
+
+  (:fixtures
+    living_room_table - living_room_table
+    white_storage_box_1 - white_storage_box
+  )
+
+  (:objects
+    $instance - $category
+  )
+
+  (:obj_of_interest
+    $instance
+  )
+
+  (:init
+    (On white_storage_box_1 living_room_table_box_region)
+    (On $instance living_room_table_object_init_region)
+  )
+
+  (:goal
+    (And (On $instance white_storage_box_1_top_side))
+  )
+
+)
