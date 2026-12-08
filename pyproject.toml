@@ -25,6 +25,7 @@ dependencies = [
   "resting-rigid-bodies-torch",
   "viser>=1.1.1",
   "pyyaml>=6.0.3",
+  "seaborn>=0.13.2",
 ]
 
 [tool.uv]
