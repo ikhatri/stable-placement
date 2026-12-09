@@ -5,7 +5,8 @@
 #     starting 15 cm right in the agent view.
 #   leaning_vase (shapes_tray_tilt_tasks.yaml): leaning vase tilted [-26.2, 30.7, 0] in its mold, into the front tray.
 #   snowman (shapes_box_tasks.yaml): snowman tilted 30 deg in its mold, on top of the white storage box at the front.
-#   table_salad_dressing_tilted (tasks.yaml): salad dressing tilted in its mold, onto the stove.
+#   table_salad_dressing_tilted (tasks.yaml): salad dressing tilted [45, 0, 90] in its mold (turned 90 deg about up
+#     so the gripper can reach it), onto the stove.
 #   From search1 (y-axis tilts [0, b, 0], mold check 71872): microwave__amphora_vase_y30, box__gourd_vase_y45,
 #     stove__lamp_y15, box__prettytron_vase_y60.
 tasks:
@@ -62,10 +63,10 @@ tasks:
     object: new_salad_dressing
     surface: flat_stove_1_burner
     initial_pose: tilted
-    tilt_euler:
+    tilt_euler:  # 45 deg about world x, then 90 deg about world z (up) so the gripper can reach it
     - 45
     - 0
-    - 0
+    - 90
     mold: true
     language: put the salad dressing on the stove
   microwave__amphora_vase_y30:
@@ -143,7 +144,7 @@ tasks:
   box__toadstool_150:
     scene: box_front_table
     object: shapes/shape_toadstool.obj
-    mesh_size: 0.1
+    mesh_size: 0.08  
     surface: white_storage_box_1
     initial_pose: tilted
     language: put the object on top of the white box
