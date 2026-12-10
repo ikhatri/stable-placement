@@ -45,7 +45,11 @@ class PlaceCriteria:
         max_angular_speed: Object angular speed below which it is at rest, in rad/s.
         max_face_angle_deg: Largest angle between the object's body-frame gravity direction and
             the nearest stable face's normal that counts as resting on that face.
-        surface_margin: Inset of the surface footprint the object's centre must lie in, in metres.
+        surface_margin: Inset of the surface footprint the object's centre (its body origin) must
+            lie in for ``on_surface``, in metres. ``0.01`` matches the legacy recorded check;
+            ``0`` accepts the centre anywhere over the footprint; a negative value grows it.
+        support_tol: For ``on_surface_support`` (overhang-aware check): vertices within this height
+            (m) of the object's lowest point count as supporting points.
         region_z_tolerance: For a fixture's region: how far the object's lowest point may sit below
             the fixture's topmost surface under its centre, in metres. (Not the site's height: e.g.
             LIBERO's ``wooden_cabinet_1_top_side`` site sits at table height, not on the top.)
@@ -57,6 +61,7 @@ class PlaceCriteria:
     max_angular_speed: float = 0.3
     max_face_angle_deg: float = 15.0
     surface_margin: float = 0.01
+    support_tol: float = 0.003
     region_z_tolerance: float = 0.01
 
 
@@ -251,14 +256,18 @@ class PlaceChecker:
     def conditions(self, sim_env: Any) -> dict[str, bool | float]:
         """Return each condition for the current simulator state.
 
-        Keys: ``on_surface``, ``released``, ``at_rest``, ``on_stable_face`` (``False`` until
-        :meth:`set_stable_faces` is called), ``face_angle_deg`` the angle to the nearest stable face
-        (``nan`` without stable faces) and, for reference only, ``tilt_deg`` the tilt from upright.
+        Keys: ``on_surface`` (legacy centre-in-margin check), ``on_surface_support`` (overhang-aware
+        check: at least one supporting point over the un-inset footprint), ``released``,
+        ``at_rest``, ``on_stable_face`` (``False`` until :meth:`set_stable_faces` is called),
+        ``face_angle_deg`` the angle to the nearest stable face (``nan`` without stable faces) and,
+        for reference only, ``tilt_deg`` the tilt from upright.
         """
         criteria = self.criteria
         model, data = sim_env.sim.model, sim_env.sim.data
         body = sim_env.get_object(self.place_object).root_body
         obj_bodies = subtree_bodies(model, body)
+        obj_pts = collision_points(sim_env, obj_bodies)
+        lowest = float(obj_pts[:, 2].min())
         table_bodies = subtree_bodies(model, criteria.table or arena_body(sim_env))
         region = site_footprint(sim_env, criteria.surface)
         site = region_site(sim_env, criteria.surface)
@@ -266,22 +275,33 @@ class PlaceChecker:
             # A region drawn on the table: rest on the table, inside the region.
             lo, hi = region
             resting = touching(sim_env, obj_bodies, table_bodies)
+            resting_support = resting
         elif region is not None:
             # A fixture's region (e.g. a cabinet's top): rest on the fixture, off the table, inside
             # the region, on the fixture's topmost surface under the object (not in a drawer).
             lo, hi = region
             site_body = model.body_id2name(int(model.site_bodyid[site]))
             fixture_bodies = subtree_bodies(model, site_body)
-            lowest = collision_points(sim_env, obj_bodies)[:, 2].min()
             center = data.get_body_xpos(body)[:2]
             try:
                 top = surface_height_below(sim_env, center, fixture_bodies)
             except ValueError:  # not over the fixture at all
                 top = np.inf
-            resting = (
-                touching(sim_env, obj_bodies, fixture_bodies)
-                and not touching(sim_env, obj_bodies, table_bodies)
-                and lowest >= top - criteria.region_z_tolerance
+            if np.isfinite(top):
+                top_support = top
+            else:
+                try:
+                    top_support = surface_height_below(
+                        sim_env, (lo + hi) / 2, fixture_bodies
+                    )
+                except ValueError:
+                    top_support = np.inf
+            touch_ok = touching(sim_env, obj_bodies, fixture_bodies) and not touching(
+                sim_env, obj_bodies, table_bodies
+            )
+            resting = touch_ok and lowest >= top - criteria.region_z_tolerance
+            resting_support = (
+                touch_ok and lowest >= top_support - criteria.region_z_tolerance
             )
         else:
             surface_bodies = resolve_bodies(sim_env, criteria.surface)
@@ -290,8 +310,15 @@ class PlaceChecker:
             resting = touching(sim_env, obj_bodies, surface_bodies) and not touching(
                 sim_env, obj_bodies, table_bodies
             )
-        lo, hi = lo + criteria.surface_margin, hi - criteria.surface_margin
+            resting_support = resting
+        lo_inset, hi_inset = lo + criteria.surface_margin, hi - criteria.surface_margin
         center_xy = data.get_body_xpos(body)[:2]
+        support_pts = obj_pts[obj_pts[:, 2] <= lowest + criteria.support_tol]
+        over_support = bool(
+            np.any(
+                np.all((support_pts[:, :2] >= lo) & (support_pts[:, :2] <= hi), axis=1)
+            )
+        )
         rotation = data.get_body_xmat(body)
         up_world = rotation @ self.up_axis
         tilt = float(np.degrees(np.arccos(np.clip(up_world[2], -1.0, 1.0))))
@@ -303,8 +330,11 @@ class PlaceChecker:
         gripper_bodies = subtree_bodies(model, sim_env.robots[0].gripper.root_body)
         return {
             "on_surface": bool(
-                resting and np.all(center_xy >= lo) and np.all(center_xy <= hi)
+                resting
+                and np.all(center_xy >= lo_inset)
+                and np.all(center_xy <= hi_inset)
             ),
+            "on_surface_support": bool(resting_support and over_support),
             "released": not touching(sim_env, obj_bodies, gripper_bodies),
             "at_rest": bool(
                 np.linalg.norm(data.get_body_xvelp(body)) < criteria.max_linear_speed
@@ -318,9 +348,20 @@ class PlaceChecker:
 
     @staticmethod
     def placed(conditions: dict[str, bool | float]) -> bool:
-        """Return whether ``conditions`` (from :meth:`conditions`) count as placed."""
+        """Return whether ``conditions`` count as placed under the legacy centre-in-margin check."""
         return bool(
             conditions["on_surface"]
+            and conditions["released"]
+            and conditions["at_rest"]
+            and conditions["on_stable_face"]
+        )
+
+    @staticmethod
+    def placed_support(conditions: dict[str, bool | float]) -> bool:
+        """Return whether ``conditions`` count as placed under the overhang/support check."""
+        on_surface = conditions.get("on_surface_support", conditions["on_surface"])
+        return bool(
+            on_surface
             and conditions["released"]
             and conditions["at_rest"]
             and conditions["on_stable_face"]

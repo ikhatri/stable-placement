@@ -346,13 +346,17 @@ class EpisodeResult:
     at the last step. ``grasped`` is whether :class:`GraspDetector` ever saw the object held (when
     stability guidance turns on), and ``grasp_step`` the first step it did, or ``None``.
 
-    ``success`` is judged by :func:`run_episode`: placed over the whole window after the release.
-    ``release_step`` is the first step of the gripper's lasting release after the grasp,
-    ``success_window`` the ``[first, last]`` state success was judged over,
-    ``tilt_at_release_deg`` the object's tilt from upright then and ``final_tilt_deg`` its tilt
-    ``--settle-seconds`` later (``None`` without a release), and ``end_tilt_deg`` its tilt at the
-    episode's last step, release or not. ``trajectory`` is the episode's ``.npz`` with
-    ``--save-traj`` (see :mod:`trajectory_recorder`).
+    ``success`` is judged by :func:`run_episode`: placed over the whole window after the release
+    using the legacy centre-in-margin check (``--surface-margin``, ``--stable-seconds``).
+    ``success_support`` uses the overhang-aware support-vertex check over the last
+    ``--support-stable-seconds`` (Variant 2). ``release_step`` is the first step of the gripper's
+    lasting release after the grasp, ``success_window`` and ``success_support_window`` the
+    ``[first, last]`` states judged, ``tilt_at_release_deg`` the object's tilt from upright then,
+    ``final_tilt_deg`` its tilt ``--settle-seconds`` later (``None`` without a release),
+    ``tilt_change_deg`` the absolute post-release tilt change, ``face_angle_at_release_deg`` the
+    angle to the nearest stable face at release, and ``end_tilt_deg`` its tilt at the episode's
+    last step, release or not. ``trajectory`` is the episode's ``.npz`` with ``--save-traj``
+    (see :mod:`trajectory_recorder`).
     """
 
     episode: int
@@ -368,8 +372,12 @@ class EpisodeResult:
     trajectory: str | None = None
     release_step: int | None = None
     success_window: list[int] | None = None
+    success_support: bool = False
+    success_support_window: list[int] | None = None
     tilt_at_release_deg: float | None = None
     final_tilt_deg: float | None = None
+    tilt_change_deg: float | None = None
+    face_angle_at_release_deg: float | None = None
     end_tilt_deg: float | None = None
 
 
@@ -393,6 +401,7 @@ class TaskSummary:
     max_steps: int
     episodes: list[EpisodeResult] = field(default_factory=list)
     success_rate: float = 0.0
+    success_rate_support: float = 0.0
 
 
 @dltyped()
@@ -598,16 +607,22 @@ class PlacementEpisodeTracker:
         max_steps: int,
         settle_steps: int = 40,
         stable_steps: int = 20,
+        support_stable_steps: int | None = None,
         grasp_hold_steps: int = 3,
         verbose: bool = True,
     ) -> None:
         """Initialize episode tracking from state 0 (after reset/settling)."""
         if not 0 < stable_steps <= settle_steps:
             raise ValueError("need 0 < stable_steps <= settle_steps")
+        if support_stable_steps is None:
+            support_stable_steps = max(1, stable_steps // 2)
+        if not 0 < support_stable_steps <= settle_steps:
+            raise ValueError("need 0 < support_stable_steps <= settle_steps")
         self.grasp = grasp
         self.max_steps = max_steps
         self.settle_steps = settle_steps
         self.stable_steps = stable_steps
+        self.support_stable_steps = support_stable_steps
         self.grasp_hold_steps = grasp_hold_steps
         self.verbose = verbose
 
@@ -661,13 +676,15 @@ class PlacementEpisodeTracker:
         )
 
     def evaluate(self) -> tuple[bool, dict[str, Any]]:
-        """Compute final placement success and summary tilt/window metrics."""
+        """Compute legacy and overhang/support placement success plus summary metrics."""
 
         def tilt_at(state: int | None) -> float | None:
             return None if state is None else float(self.conditions[state]["tilt_deg"])
 
         window = None
+        support_window = None
         success = False
+        success_support = False
         if self.settled_after_release and self.release_step is not None:
             last = self.release_step + self.settle_steps
             window = [last - self.stable_steps, last]
@@ -675,15 +692,34 @@ class PlacementEpisodeTracker:
                 PlaceChecker.placed(self.conditions[i])
                 for i in range(window[0], last + 1)
             )
+            support_window = [last - self.support_stable_steps, last]
+            success_support = all(
+                PlaceChecker.placed_support(self.conditions[i])
+                for i in range(support_window[0], last + 1)
+            )
+        tilt_rel = tilt_at(self.release_step)
+        tilt_final = tilt_at(
+            None if self.release_step is None else self.release_step + self.settle_steps
+        )
+        tilt_change = (
+            abs(tilt_final - tilt_rel)
+            if tilt_rel is not None and tilt_final is not None
+            else None
+        )
+        face_angle_rel = None
+        if self.release_step is not None:
+            raw_angle = float(self.conditions[self.release_step]["face_angle_deg"])
+            if np.isfinite(raw_angle):
+                face_angle_rel = raw_angle
         extra: dict[str, Any] = {
             "release_step": self.release_step,
             "success_window": window,
-            "tilt_at_release_deg": tilt_at(self.release_step),
-            "final_tilt_deg": tilt_at(
-                None
-                if self.release_step is None
-                else self.release_step + self.settle_steps
-            ),
+            "success_support": success_support,
+            "success_support_window": support_window,
+            "tilt_at_release_deg": tilt_rel,
+            "final_tilt_deg": tilt_final,
+            "tilt_change_deg": tilt_change,
+            "face_angle_at_release_deg": face_angle_rel,
             "end_tilt_deg": tilt_at(self.step),
         }
         return success, extra
@@ -702,6 +738,7 @@ def run_episode(
     traj_path: Path | None = None,
     settle_steps: int = 40,
     stable_steps: int = 20,
+    support_stable_steps: int = 10,
     control_freq: float = 20.0,
     traj_meta: dict[str, Any] | None = None,
     dsrl_agent: Any = None,
@@ -732,6 +769,8 @@ def run_episode(
     """
     if not 0 < stable_steps <= settle_steps:
         raise ValueError("need 0 < stable_steps <= settle_steps")
+    if not 0 < support_stable_steps <= settle_steps:
+        raise ValueError("need 0 < support_stable_steps <= settle_steps")
     env_preprocessor, env_postprocessor, preprocessor, postprocessor = pipelines
     set_seed(seed)
     observation, info = env.reset(seed=seed)
@@ -755,6 +794,7 @@ def run_episode(
         max_steps=max_steps,
         settle_steps=settle_steps,
         stable_steps=stable_steps,
+        support_stable_steps=support_stable_steps,
         grasp_hold_steps=grasp_hold_steps,
         verbose=True,
     )
@@ -872,6 +912,11 @@ def run_episode(
 
     success, extra = tracker.evaluate()
     if recorder is not None:
+        stab_score_rel = (
+            float(recorder.states["stab_score"][tracker.release_step])
+            if tracker.release_step is not None
+            else None
+        )
         recorder.save(
             traj_path,
             {
@@ -888,10 +933,14 @@ def run_episode(
                 "max_steps": max_steps,
                 "settle_steps": settle_steps,
                 "stable_steps": stable_steps,
+                "support_stable_steps": support_stable_steps,
                 "max_face_angle_deg": env.place_checker.criteria.max_face_angle_deg,
+                "surface_margin": env.place_checker.criteria.surface_margin,
+                "support_tol": env.place_checker.criteria.support_tol,
                 "steps": tracker.step,
                 "grasp_step": tracker.first_grasp_step,
                 "success": success,
+                "stab_score_at_release": stab_score_rel,
                 **extra,
             },
         )
@@ -917,7 +966,9 @@ def run_task(
         bddl_path.write_text(prepared.bddl_text)
         bddl_file = str(bddl_path.resolve())
     max_steps = args.max_steps or TASK_SUITE_MAX_STEPS.get(prepared.suite, 500)
-    criteria = PlaceCriteria(surface=prepared.surface)
+    criteria = PlaceCriteria(
+        surface=prepared.surface, surface_margin=args.surface_margin
+    )
     env, env_cfg = make_libero_env(prepared, spec, bddl_file, max_steps, criteria)
     env_preprocessor, env_postprocessor = make_env_pre_post_processors(
         env_cfg=env_cfg, policy_cfg=policy.config
@@ -965,6 +1016,9 @@ def run_task(
                     traj_path=traj_path,
                     settle_steps=round(args.settle_seconds * env_cfg.fps),
                     stable_steps=round(args.stable_seconds * env_cfg.fps),
+                    support_stable_steps=round(
+                        args.support_stable_seconds * env_cfg.fps
+                    ),
                     control_freq=env_cfg.fps,
                     traj_meta={
                         "task": name,
@@ -1001,12 +1055,16 @@ def run_task(
                     for k, v in result.place_conditions.items()
                 }
                 print(
-                    f"episode {episode}: {'SUCCESS' if success else 'fail'} after {steps} steps | {conditions}"
+                    f"episode {episode}: {'SUCCESS' if success else 'fail'} "
+                    f"(support: {'SUCCESS' if result.success_support else 'fail'}) "
+                    f"after {steps} steps | {conditions}"
                 )
     finally:
         env.close()
-    summary.success_rate = sum(e.success for e in summary.episodes) / max(
-        len(summary.episodes), 1
+    n_eps = max(len(summary.episodes), 1)
+    summary.success_rate = sum(e.success for e in summary.episodes) / n_eps
+    summary.success_rate_support = (
+        sum(e.success_support for e in summary.episodes) / n_eps
     )
     (out_dir / "summary.json").write_text(json.dumps(asdict(summary), indent=2))
     return summary
@@ -1075,8 +1133,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--stable-seconds",
         type=float,
         default=1.0,
-        help="success: the object must stay placed (on the surface, released, at rest, on a "
-        "stable face) over the last this-many seconds of --settle-seconds",
+        help="legacy success: the object must stay placed (centre in margin, released, at rest, "
+        "on a stable face) over the last this-many seconds of --settle-seconds",
+    )
+    parser.add_argument(
+        "--support-stable-seconds",
+        type=float,
+        default=0.5,
+        help="support/overhang success (Variant 2): supporting vertices over the goal footprint "
+        "over the last this-many seconds of --settle-seconds",
     )
     parser.add_argument(
         "--dsrl-checkpoint",
@@ -1088,6 +1153,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--dsrl-stochastic",
         action="store_true",
         help="sample stochastic DSRL actions instead of deterministic mean",
+    )
+    parser.add_argument(
+        "--surface-margin",
+        type=float,
+        default=PlaceCriteria.surface_margin,
+        help="success: inset (m) of the goal's xy footprint the object's centre must lie in; "
+        "0 accepts anywhere over the footprint, negative values grow it",
     )
     parser.add_argument("--out", type=Path, default=Path("outputs/libero"))
     return parser
@@ -1136,6 +1208,7 @@ def main() -> None:
         )
         results[name] = {
             "success_rate": summary.success_rate,
+            "success_rate_support": summary.success_rate_support,
             "n_episodes": len(summary.episodes),
         }
         (run_dir / "results.json").write_text(json.dumps(results, indent=2))
@@ -1143,7 +1216,8 @@ def main() -> None:
     print(f"\nResults ({run_dir}):")
     for name, result in results.items():
         print(
-            f"  {name:28s} {result['success_rate']:5.0%}  ({result['n_episodes']} episodes)"
+            f"  {name:28s} {result['success_rate']:5.0%}  "
+            f"(support: {result['success_rate_support']:5.0%}, {result['n_episodes']} episodes)"
         )
 
 

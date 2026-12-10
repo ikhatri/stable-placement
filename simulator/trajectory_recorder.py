@@ -28,10 +28,12 @@ Per state (T + 1)
     ``time_s``; ``obj_T``, ``eef_T`` (4, 4); ``link_T`` (L, 4, 4) the world pose of every robot
     body in ``link_names``; ``arm_qpos`` (7,) joint angles in rad;
     ``gripper_qpos`` (2,) finger joints in m; ``obj_tilt_deg`` (object up axis vs world +z);
-    place-check flags ``released`` (the gripper does not touch the object), ``on_surface``,
+    place-check flags ``released`` (the gripper does not touch the object), ``on_surface`` (legacy
+    centre-in-margin check), ``on_surface_support`` (overhang-aware support-vertex check),
     ``at_rest``, ``on_stable_face`` (within ``meta.max_face_angle_deg`` of a stable face; a state
     is *placed* when all four hold, and the episode succeeds if every state of
-    ``meta.success_window`` is); stability at the actual object pose: ``stab_score``, ``stab_n`` (3,) body-frame
+    ``meta.success_window`` is, or ``meta.success_support_window`` for ``success_support``);
+    stability at the actual object pose: ``stab_score``, ``stab_n`` (3,) body-frame
     gravity direction, ``stab_grad_n`` (3,) dS/dn, ``stab_grad_tangent`` (3,) its projection onto
     the sphere (the direction the score increases fastest), ``stab_resp`` (K,) softmax
     responsibilities of the stable faces.
@@ -291,6 +293,9 @@ class TrajectoryRecorder:
             obj_tilt_deg=conditions["tilt_deg"],
             released=conditions["released"],
             on_surface=conditions["on_surface"],
+            on_surface_support=conditions.get(
+                "on_surface_support", conditions["on_surface"]
+            ),
             at_rest=conditions["at_rest"],
             on_stable_face=conditions["on_stable_face"],
             stab_score=stab["score"],

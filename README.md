@@ -81,27 +81,60 @@ MUJOCO_GL=egl uv run python simulator/libero_simulator.py                       
 MUJOCO_GL=egl uv run python simulator/libero_simulator.py mug_lying icosahedron    # only these tasks
 ```
 
-Options: `--checkpoint` (an HF repo id or a local `pretrained_model` dir, default `lerobot/pi05_libero_finetuned`), `--n-episodes` (default 5), `--seed` (episode *k* uses seed + *k*, default 1000), `--max-steps`, `--tasks-file`, `--out` (default `outputs/libero`), `--no-video`.
+Options: `--checkpoint` (an HF repo id or a local `pretrained_model` dir, default `lerobot/pi05_libero_finetuned`), `--n-episodes` (default 5), `--seed` (episode *k* uses seed + *k*, default 1000), `--max-steps`, `--tasks-file`, `--out` (default `outputs/libero`), `--no-video`, `--save-traj` (also save every step of each episode to an `.npz`, needed to compute success rates afterwards; see [Success rates from saved rollouts](#success-rates-from-saved-rollouts)).
 
 **Success.** An episode runs until 2 s (`--settle-seconds`) after the robot releases the object, with the policy acting as usual. The release is the first of 3 steps in a row, after the grasp, in which the gripper does not touch the object; it may extend the episode past `--max-steps`. Without a release the episode fails at `--max-steps`.
 
-The episode succeeds if the object is *placed* at every step of the last 1 s (`--stable-seconds`) of that time, i.e. from 1 s to 2 s after the release; the first second is left for it to land. A step counts as placed when all of these hold:
-- the object touches the `surface`, doesn't touch the table or floor, and its centre is over the surface
-- the gripper doesn't touch it
+The episode succeeds if the object is *placed* at every step of a window at the end of those 2 s; the time before it is left for the object to land. A step counts as placed when all of these hold:
+- the gripper doesn't touch the object
+- the object rests on the `surface` (touches it, not the table or floor) and is over it (see the two rules below)
 - it is at rest (speed below 2 cm/s and 0.3 rad/s)
 - it rests on one of its stable faces: the gravity direction in its body frame is within 15° of a stable face's normal, as the stability model predicts them. Any stable face counts, not only the upright one.
+
+Every episode is judged by two rules, which differ only in what "over the surface" means and how long the window is:
+
+| | `success` (old rule) | `success_support` (new rule, the one we report) |
+|---|---|---|
+| over the surface | the object's centre is inside the surface, at least 1 cm from its edge (`--surface-margin`) | at least one point the object rests on is over the surface, so it may hang over the edge |
+| window | the last 1 s of the 2 s (`--stable-seconds`) | the last 0.5 s of the 2 s (`--support-stable-seconds`) |
 
 The thresholds are in `PlaceCriteria` in [`simulator/libero_place_criteria.py`](simulator/libero_place_criteria.py). To evaluate stock LIBERO tasks unchanged with LIBERO's own success check, use `lerobot-eval` (step 4).
 
 **Outputs.** Each run writes `outputs/libero/<timestamp>/`:
-- `results.json`: the success rate of every task.
+- `results.json`: per task, the success rate under the old rule (`success_rate`) and the new rule (`success_rate_support`).
 - `<task>/ep<k>.mp4`: the agent-view video of episode *k*.
+- `<task>/ep<k>.npz`: with `--save-traj`, every step of episode *k*; the contents are described in [`docs/trajectory_logging.md`](docs/trajectory_logging.md).
 - `<task>/summary.json`: the task definition and settings, and per episode:
-  - success and step count
+  - `success`, `success_support` and the step count
   - the object's final pose
   - each place condition at the last step
   - LIBERO's own goal check (`bddl_success`)
 - `<task>/task.bddl`: the generated task file, when the task swaps an object or uses a scene of our own.
+
+#### Success rates from saved rollouts
+
+Compute the success rates we report from the `.npz` files with [`simulator/eval_metrics.py`](simulator/eval_metrics.py). It needs no simulator or GPU, and it judges files recorded before and after the new rule with the same code, so old and new rollouts are comparable.
+
+```bash
+# The new rule: the object may hang over the edge, judged over the last 0.5 s
+uv run python simulator/eval_metrics.py outputs/libero/<timestamp>/<task>/ --xy-check support --stable-seconds 0.5
+
+# The old rule, from the flags saved during the rollout
+uv run python simulator/eval_metrics.py outputs/libero/<timestamp>/<task>/
+```
+
+Give it one task's folder or a list of `ep*.npz` files; it does not search subfolders. Add `--per-episode` for a table of every rollout and `--json metrics.json` to save the results. Besides the success rate it prints the final stability score, the object's orientation change, the policy's latency and the tilt change after the release.
+
+With `--xy-check support`, a step counts as placed when, at that step:
+- the gripper doesn't touch the object, it is at rest and it is on a stable face (the flags saved during the rollout)
+- at least one point the object rests on (a point of its mesh within 3 mm of its lowest point) lies over the goal's xy footprint
+- its lowest point is within 1 cm of the goal's surface height (`--surface-z-tol`). Contacts are not saved, so this stands in for "touches the goal, not the table".
+
+The episode succeeds if every step from 1.5 s to 2 s after the release is placed.
+
+> **Report the number from `eval_metrics.py`, not `success_rate_support` from `results.json`.** The rollout computes `success_support` with contacts and collision shapes instead of the mesh and the surface height, so the two can differ in edge cases.
+
+`--xy-check support` needs `goal_info` and `mesh_vertices` in the `.npz`; a few very early recordings lack them and can only be judged with the old rule.
 
 #### Defining a task
 
@@ -196,7 +229,10 @@ By default an object starts as LIBERO places it (`initial_pose: upright`). To st
 | [`simulator/libero_bddl/tasks.yaml`](simulator/libero_bddl/tasks.yaml) | the tasks |
 | [`simulator/libero_bddl/scenes/`](simulator/libero_bddl/scenes/) | scene templates (`scene:`) |
 | [`simulator/libero_simulator.py`](simulator/libero_simulator.py) | CLI, rollout loop, `CustomLiberoEnv` (task files, start poses, multiccd) |
-| [`simulator/libero_place_criteria.py`](simulator/libero_place_criteria.py) | the place success check and its thresholds |
+| [`simulator/libero_place_criteria.py`](simulator/libero_place_criteria.py) | the place success check during a rollout, and its thresholds |
+| [`simulator/eval_metrics.py`](simulator/eval_metrics.py) | success rates and other metrics from saved `.npz` files |
+| [`simulator/load_trajectory.py`](simulator/load_trajectory.py) | loads an `.npz` and judges its success offline |
+| [`docs/trajectory_logging.md`](docs/trajectory_logging.md) | what an `.npz` contains, and the trajectory viewer |
 | [`simulator/libero_tasks.py`](simulator/libero_tasks.py) | loading `tasks.yaml`, building task files, object swapping |
 | [`simulator/libero_objects.py`](simulator/libero_objects.py) | registers meshes from `simulator/meshes/` as LIBERO objects |
 | [`simulator/tilt_mold.py`](simulator/tilt_mold.py) | the mold for tilted starts (`mold: true`) |

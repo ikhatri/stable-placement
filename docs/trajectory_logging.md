@@ -158,6 +158,7 @@ A state counts as **placed** when all four per-state flags hold:
 |---|---|
 | `released` | the gripper does not touch the object |
 | `on_surface` | the object rests on the goal surface (touches it, not the table, centre inside `xy_bounds` with a 1 cm margin; for a fixture's region, on its top, not in a drawer) |
+| `on_surface_support` | the same, but at least one point the object rests on is inside `xy_bounds` (no margin), so it may hang over the edge. Recorded since 2026-12-10; used for `meta.success_support` |
 | `at_rest` | speed below 2 cm/s and 0.3 rad/s |
 | `on_stable_face` | the body-frame gravity direction `stab_n` is within `meta.max_face_angle_deg` (15°) of a stable face's normal. Any stable face counts, not only the upright one |
 
@@ -165,6 +166,13 @@ The episode **succeeds** (`meta.success`) if every state in `meta.success_window
 window runs from `release_step + settle_steps - stable_steps` to `release_step + settle_steps`,
 i.e. from 1 s to 2 s after the release (`--stable-seconds`, default 1 s). The first second after
 the release is left for the object to land. Without a release, the episode fails.
+
+Since 2026-12-10 the rollout also judges a second rule, `meta.success_support`: `on_surface_support`
+instead of `on_surface`, over `meta.success_support_window`, the last 0.5 s
+(`--support-stable-seconds`, `meta.support_stable_steps`). The success rates we report use this
+rule, but computed offline from the `.npz` with `simulator/eval_metrics.py --xy-check support
+--stable-seconds 0.5`, which judges old and new recordings alike. See "Success rates from saved
+rollouts" in the [README](../README.md#success-rates-from-saved-rollouts).
 
 `load_trajectory()` adds `placed` (T+1,) and `success`, computed the same way. It also re-judges
 files recorded before this rule: those lack `on_stable_face`, so `stab_nearest_angle_deg` ≤ 15° is
@@ -212,7 +220,9 @@ A JSON string. `load_trajectory()` parses it into `traj["meta"]`.
 | `n_action_steps`, `chunk_size`, `num_inference_steps` | policy settings: actions executed per chunk, chunk length, denoising steps |
 | `control_freq`, `max_steps`, `settle_steps`, `steps` | 20 Hz, the step limit, the settle time, and the steps actually taken |
 | `stable_steps`, `max_face_angle_deg`, `success_window` | the success rule: see [Success](#success) |
-| `grasp_step`, `release_step`, `success` | key moments of the episode and the verdict; `null` if they did not happen |
+| `support_stable_steps`, `surface_margin`, `support_tol`, `success_support_window` | the second success rule (since 2026-12-10): see [Success](#success) |
+| `grasp_step`, `release_step`, `success`, `success_support` | key moments of the episode and the verdict; `null` if they did not happen |
+| `tilt_change_deg`, `face_angle_at_release_deg`, `stab_score_at_release` | since 2026-12-10: tilt change after the release, angle to the nearest stable face and stability score at the release |
 | `tilt_at_release_deg`, `final_tilt_deg`, `end_tilt_deg` | see [6](#6-settling-angle-after-release) |
 
 `task`, `episode`, `suite`, `tasks_file` and `checkpoint` were added on 2026-12-03, and so were
