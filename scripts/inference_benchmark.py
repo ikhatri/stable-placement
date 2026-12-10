@@ -18,6 +18,9 @@ Typical usage::
 
 Note: if the GPU is shared with another run (e.g. training), the timed numbers will be
 inflated. A clean measurement should be run when the GPU is idle.
+
+By default TF32 and torch.compile of the inference path are enabled (see
+``load_policy``); pass ``--no-tf32`` / ``--no-compile`` for the stock eager baseline.
 """
 
 from __future__ import annotations
@@ -68,6 +71,21 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="only time the unguided diffusion pass",
     )
+    parser.add_argument(
+        "--no-tf32",
+        action="store_true",
+        help="disable TF32 matmul/conv and cuDNN autotune",
+    )
+    parser.add_argument(
+        "--no-compile",
+        action="store_true",
+        help="disable torch.compile of the policy inference path (eager baseline)",
+    )
+    parser.add_argument(
+        "--compile-mode",
+        default="default",
+        help="torch.compile mode when enabled (e.g. default, max-autotune)",
+    )
     return parser
 
 
@@ -86,7 +104,14 @@ def capture(args: argparse.Namespace, device: str) -> dict[str, Any]:
         raise SystemExit(f"Unknown task {args.task!r}")
     prepared = prepare_task(spec)
 
-    policy, preprocessor, _ = load_policy(args.checkpoint, args.n_action_steps, device)
+    policy, preprocessor, _ = load_policy(
+        args.checkpoint,
+        args.n_action_steps,
+        device,
+        tf32=not args.no_tf32,
+        compile_model=not args.no_compile,
+        compile_mode=args.compile_mode,
+    )
     criteria = PlaceCriteria(surface=prepared.surface)
     bddl_file = None
     if prepared.bddl_text is not None:
@@ -189,7 +214,12 @@ def main() -> None:
     device = args.device
 
     policy, _, postprocessor = load_policy(
-        payload["checkpoint"], int(payload["n_action_steps"]), device
+        payload["checkpoint"],
+        int(payload["n_action_steps"]),
+        device,
+        tf32=not args.no_tf32,
+        compile_model=not args.no_compile,
+        compile_mode=args.compile_mode,
     )
     policy.reset()
 
@@ -204,6 +234,10 @@ def main() -> None:
     print(f"  capture:         {path}")
     print(f"  batch task:      {payload.get('task')}")
     print(f"  warmup / iters:  {args.warmup} / {args.iterations}")
+    print(
+        f"  tf32 / compile:  {not args.no_tf32} / {not args.no_compile}"
+        f" (mode={args.compile_mode})"
+    )
 
     unguided_times = time_calls(
         lambda: policy.predict_action_chunk(batch, noise=None),

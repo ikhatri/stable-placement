@@ -47,9 +47,41 @@ class DenoiseRecord:
 
 
 class GuidedPI05Pytorch(PI05Pytorch):
-    guidance: Guidance | None = None
-    # Set to a list to have every denoise_step append a DenoiseRecord; None disables logging.
-    denoise_log: list[DenoiseRecord] | None = None
+    """PI0.5 backbone with inference-time guidance and optional per-step logging.
+
+    ``denoise_step`` stays trivially traceable: it branches only on the stable
+    booleans ``_guidance_active`` / ``_log_active`` and delegates to
+    :meth:`_guided_step` / :meth:`_log_unguided_step`, both wrapped in
+    ``torch.compiler.disable``. The guidance object and the growing log list are
+    therefore never dynamo guards, so re-attaching a fresh guidance object per chunk
+    (as the eval loop does) or appending records cannot recompile the compiled
+    denoise loop.
+    """
+
+    _guidance: Guidance | None = None
+    _denoise_log: list[DenoiseRecord] | None = None
+    _guidance_active: bool = False
+    _log_active: bool = False
+
+    @property
+    def guidance(self) -> Guidance | None:
+        """Active guidance, or ``None``. Assigning refreshes the compiled-path guard flag."""
+        return self._guidance
+
+    @guidance.setter
+    def guidance(self, value: Guidance | None) -> None:
+        self._guidance = value
+        self._guidance_active = value is not None and value.scale != 0.0
+
+    @property
+    def denoise_log(self) -> list[DenoiseRecord] | None:
+        """Set to a list to have every denoise_step append a DenoiseRecord; None disables logging."""
+        return self._denoise_log
+
+    @denoise_log.setter
+    def denoise_log(self, value: list[DenoiseRecord] | None) -> None:
+        self._denoise_log = value
+        self._log_active = value is not None
 
     @dltyped()
     def denoise_step(
@@ -64,37 +96,83 @@ class GuidedPI05Pytorch(PI05Pytorch):
         When ``denoise_log`` is a list, appends a :class:`DenoiseRecord` per call.
         """
         v_t = super().denoise_step(prefix_pad_masks, past_key_values, x_t, timestep)
-        g = self.guidance
+        if self._guidance_active:
+            return self._guided_step(v_t, x_t, timestep)
+        if self._log_active:
+            self._log_unguided_step(v_t, x_t, timestep)
+        return v_t
+
+    @torch.compiler.disable
+    def _log_unguided_step(
+        self,
+        v_t: torch.Tensor,
+        x_t: torch.Tensor,
+        timestep: torch.Tensor,
+    ) -> None:
+        """Append the plain (guidance-off) :class:`DenoiseRecord` when logging is on.
+
+        Eager-only on purpose: appending to the log list inside compiled code would
+        install a length guard that recompiles the denoise loop every step.
+        """
+        log = self._denoise_log
+        if log is None:
+            return
+        t = timestep.reshape(-1, 1, 1).float()
+        a_hat = x_t.float() - t * v_t.float()
+        log.append(
+            DenoiseRecord(
+                t=float(timestep.item()),
+                a_hat=a_hat[0].detach().cpu().numpy(),
+                v_norm=float(v_t.float().norm().item()),
+            )
+        )
+
+    @torch.compiler.disable
+    def _guided_step(
+        self,
+        v_t: torch.Tensor,
+        x_t: torch.Tensor,
+        timestep: torch.Tensor,
+    ) -> torch.Tensor:
+        """Add the guidance gradient to one denoise step and finalize its record.
+
+        Autograd-based guidance cannot be traced, so this runs eagerly (disabled for
+        torch.compile); the gradient clip stays on-device to avoid a GPU sync per
+        denoise step. ``.item()`` reads only happen when a record is being logged.
+        """
+        g = self._guidance
+        if g is None or g.scale == 0.0:
+            return v_t
         t = timestep.reshape(-1, 1, 1).float()
         record = None
-        if self.denoise_log is not None:
+        log = self._denoise_log
+        if log is not None:
             a_hat_log = x_t.float() - t * v_t.float()
             record = DenoiseRecord(
                 t=float(timestep.item()),
                 a_hat=a_hat_log[0].detach().cpu().numpy(),
                 v_norm=float(v_t.float().norm().item()),
             )
-            self.denoise_log.append(record)
-        if g is None or g.scale == 0.0:
-            return v_t
+            log.append(record)
 
         start = time.perf_counter()
         with torch.enable_grad():  # sample_actions runs under no_grad
             a_hat = (x_t.float() - t * v_t.float()).detach().requires_grad_(True)
             cost = g.cost_fn(a_hat).sum()
             (grad,) = torch.autograd.grad(cost, a_hat)
-        grad_norm = grad.flatten(1).norm(dim=1).max().item()
+        # Keep the clip on-device: a .item() here would sync the GPU every denoise step.
+        grad_norm = grad.flatten(1).norm(dim=1).max()
         clip_factor = 1.0
         if g.normalize_grad:
             # grad = grad / (grad.flatten(1).norm(dim=1).view(-1, 1, 1) + 1e-8)
-            clip_factor = max(1.0, grad_norm)
+            clip_factor = grad_norm.clamp_min(1.0)
             grad = grad / clip_factor  # clip, don't normalize
         guidance_term = g.scale * grad / t.clamp_min(g.t_min)
         v_guided = v_t.float() + guidance_term
         if record is not None:
             record.cost = float(cost.item())
-            record.grad_norm = grad_norm
-            record.clip_factor = clip_factor
+            record.grad_norm = float(grad_norm)
+            record.clip_factor = float(clip_factor)
             record.guidance_norm = float(guidance_term.norm().item())
             record.guidance_ms = (time.perf_counter() - start) * 1e3
         return v_guided.to(v_t.dtype)
@@ -213,21 +291,26 @@ def make_stability_guidance_cost(
     R_cur:     current obj rotation matrix in world frame (3x3)
     n_steps:   executed steps (policy.config.n_action_steps)
     rot_scale: rad per unit action (LIBERO OSC_POSE: 0.5; check your controller's output_max)
+    weight:    scalar multiplier of the (negated) stability score
+
+    All ``n_steps * B`` per-step poses are scored in a single batched
+    ``stability_guidance.forward`` call, and the rotation chain runs on the host: the
+    math is tiny (3-vectors, batch 1), so on GPU it is kernel-launch bound, while the
+    C++ guidance kernel needs host values anyway. Autograd bridges the devices, so
+    gradients still flow back to the caller's device.
     """
     R_cur = torch.as_tensor(R_cur, dtype=torch.float32)
 
     def cost(a_norm: torch.Tensor) -> torch.Tensor:
-        a = unnorm(a_norm)
+        a = unnorm(a_norm.cpu())
         w = a[:, :n_steps, 3:6] * rot_scale  # per-step world-frame rotvec
-        R = R_cur.to(a).expand(a.shape[0], 3, 3)
-
-        weight = torch.tensor(0.0)
-        for i in range(n_steps):
-            R = rodrigues(w[:, i]) @ R  # world-frame delta: left-multiply
-            # print(R.shape)
-            # print(make_transformation_matrix(R).shape)
-            weight += stability_guidance.forward(make_transformation_matrix(R)[0])
-        return -weight
+        R0 = R_cur.to(a).expand(a.shape[0], 3, 3)
+        # Compiled chain: the long sequence of tiny per-step ops would otherwise
+        # dominate the guidance cost through per-op dispatch overhead.
+        rotations = _compose_rotations_compiled(w, R0)  # [n_steps, B, 3, 3]
+        poses = make_batched_transformation_matrices(rotations.reshape(-1, 3, 3))
+        poses = poses.reshape(n_steps, -1, 4, 4)
+        return -weight * stability_guidance.forward(poses).sum()
 
     return cost
 
@@ -253,12 +336,49 @@ def rodrigues(
 
 
 @dltyped()
+def _compose_rotations(
+    w: Annotated[torch.Tensor, FloatTensor["B S 3"]],
+    R0: Annotated[torch.Tensor, FloatTensor["B 3 3"]],
+) -> Annotated[torch.Tensor, FloatTensor["S B 3 3"]]:
+    """Sequentially left-multiply per-step world-frame rotvec rotations onto ``R0``.
+
+    Wrapped in :func:`torch.compile` (see ``_compose_rotations_compiled``) so the long
+    chain of tiny per-step ops fuses into a few kernels for both the forward and the
+    backward pass; run eagerly it dominates the guidance cost through launch overhead.
+    """
+    rotations = []
+    R = R0
+    for i in range(w.shape[1]):
+        R = rodrigues(w[:, i]) @ R  # world-frame delta: left-multiply
+        rotations.append(R)
+    return torch.stack(rotations)
+
+
+_compose_rotations_compiled = torch.compile(_compose_rotations)
+
+
+@dltyped()
 def make_transformation_matrix(
     R: Annotated[torch.Tensor, FloatTensor["B 3 3"]],
 ) -> Annotated[torch.Tensor, FloatTensor["B 4 4"]]:
     """Make a transformation matrix out of a 3x3 rotation matrix"""
     T = torch.eye(4).unsqueeze(0).expand(R.shape[0], -1, -1)  # (N, 4, 4)
     T[:, :3, :3] = R  # fill upper-left
+    return T
+
+
+@dltyped()
+def make_batched_transformation_matrices(
+    R: Annotated[torch.Tensor, FloatTensor["N 3 3"]],
+) -> Annotated[torch.Tensor, FloatTensor["N 4 4"]]:
+    """Make a batch of 4x4 homogeneous transforms from N 3x3 rotation matrices.
+
+    Unlike :func:`make_transformation_matrix` each rotation gets its own row, so a
+    batch of distinct rotations cannot alias through an expanded identity matrix.
+    """
+    T = R.new_zeros(R.shape[0], 4, 4)
+    T[:, 3, 3] = 1.0
+    T[:, :3, :3] = R
     return T
 
 

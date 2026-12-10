@@ -21,6 +21,9 @@ uv add dltype # Adds the dltype package as an example
 # Run a script
 uv run script.py # runs the python file
 
+# Time pi0.5 policy inference (TF32 + torch.compile on by default; --no-compile/--no-tf32 for eager baseline)
+uv run python scripts/inference_benchmark.py --batch-file data/inference_batch.pt --iterations 50
+
 # Run the tests
 uv run pytest
 

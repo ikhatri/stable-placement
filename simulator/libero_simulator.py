@@ -407,19 +407,52 @@ def load_policy(
     checkpoint: str,
     n_action_steps: int,
     device: str,
+    *,
+    tf32: bool = True,
+    compile_model: bool = True,
+    compile_mode: str = "default",
 ) -> tuple[CustomPI05Policy, Any, Any]:
+    """Load the fine-tuned π0.5 policy with optional inference optimizations.
+
+    TF32 is enabled for any fp32 matmul/conv paths (the heavy matmuls of this
+    bf16 checkpoint already run on tensor cores) and ``model.sample_actions`` is
+    wrapped in ``torch.compile``. Guidance stays intact: the unguided and guided
+    variants compile as separate graphs and the guidance math itself runs eagerly
+    around the compiled regions. Only the inference path is compiled; the training
+    ``forward`` stays eager. The first ``predict_action_chunk`` call pays a one-off
+    compile cost (about a minute with ``compile_mode="default"``), so keep at least
+    one warm-up call before timing.
+
+    Args:
+        checkpoint: model repo/path accepted by ``CustomPI05Policy.from_pretrained``.
+        n_action_steps: number of predicted action steps to execute per chunk.
+        device: torch device string, e.g. ``"cuda"``.
+        tf32: enable TF32 matmul/conv and cuDNN autotune.
+        compile_model: wrap the inference path in ``torch.compile``.
+        compile_mode: torch.compile mode, e.g. ``"default"`` or ``"max-autotune"``.
+    """
+
+    if tf32 and str(device).startswith("cuda"):
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
 
     policy_cfg = PreTrainedConfig.from_pretrained(checkpoint)
     policy_cfg.pretrained_path = Path(checkpoint)
     policy_cfg.n_action_steps = n_action_steps
     policy_cfg.device = device
-    policy_cfg.compile_model = (
-        False  # make sure we don't skip guidance due to compilation
-    )
+    # Leave the upstream flag off so the training `forward` (train_dsrl) stays eager;
+    # only the inference path is compiled below.
+    policy_cfg.compile_model = False
 
     policy = CustomPI05Policy.from_pretrained(checkpoint, config=policy_cfg)
     policy.to(device)
     policy.eval()
+    if compile_model:
+        print(f"torch.compile enabled on sample_actions (mode={compile_mode})")
+        policy.model.sample_actions = torch.compile(
+            policy.model.sample_actions, mode=compile_mode
+        )
 
     preprocessor, postprocessor = make_pre_post_processors(
         policy_cfg=policy_cfg,
