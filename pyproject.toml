@@ -61,5 +61,6 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = [
     "bindings/resting-rigid-bodies-torch/tests",
+    "tests",
 ]
 

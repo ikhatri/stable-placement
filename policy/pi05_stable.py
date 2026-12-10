@@ -380,3 +380,64 @@ def object_mesh(
         parts.append(tm)
 
     return trimesh.util.concatenate(parts) if parts else None
+
+
+NOISE_MODES = ("repeat_full", "repeat_active", "chunk_active")
+
+
+def latent_noise_dim(
+    mode: str,
+    *,
+    max_action_dim: int = 32,
+    action_dim: int = 7,
+    n_action_steps: int = 10,
+) -> int:
+    """Return the flat latent-noise vector dimension for ``mode``."""
+    if mode == "repeat_full":
+        return max_action_dim
+    if mode == "repeat_active":
+        return action_dim
+    if mode == "chunk_active":
+        return n_action_steps * action_dim
+    raise ValueError(f"Unknown noise mode {mode!r}; expected one of {NOISE_MODES}")
+
+
+@dltyped()
+def expand_latent_noise(
+    w: Annotated[torch.Tensor, FloatTensor["B Dw"]],
+    *,
+    chunk_size: int = 50,
+    max_action_dim: int = 32,
+    action_dim: int = 7,
+    n_action_steps: int = 10,
+    mode: str = "repeat_full",
+) -> Annotated[torch.Tensor, FloatTensor["B H Dm"]]:
+    """Expand a flat latent-noise vector ``w`` into PI05's ``(B, chunk_size, max_action_dim)`` noise tensor."""
+    expected_dim = latent_noise_dim(
+        mode,
+        max_action_dim=max_action_dim,
+        action_dim=action_dim,
+        n_action_steps=n_action_steps,
+    )
+    if w.shape[1] != expected_dim:
+        raise ValueError(
+            f"Expected latent noise dim {expected_dim} for mode={mode!r}, got {w.shape[1]}"
+        )
+    if n_action_steps > chunk_size:
+        raise ValueError(
+            f"n_action_steps ({n_action_steps}) cannot exceed chunk_size ({chunk_size})"
+        )
+    batch_size = w.shape[0]
+    if mode == "repeat_full":
+        return w[:, None, :].expand(batch_size, chunk_size, max_action_dim).contiguous()
+    noise = torch.zeros(
+        (batch_size, chunk_size, max_action_dim), device=w.device, dtype=w.dtype
+    )
+    if mode == "repeat_active":
+        noise[:, :, :action_dim] = w[:, None, :]
+        return noise
+    # mode == "chunk_active"
+    noise[:, :n_action_steps, :action_dim] = w.view(
+        batch_size, n_action_steps, action_dim
+    )
+    return noise

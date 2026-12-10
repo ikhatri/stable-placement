@@ -88,6 +88,7 @@ from trajectory_recorder import TrajectoryRecorder
 from policy.pi05_stable import (
     CustomPI05Policy,
     Guidance,
+    expand_latent_noise,
     make_stability_guidance_cost,
     make_unnorm,
     read_obj_rot,
@@ -553,6 +554,108 @@ class GraspDetector:
         return self.streak >= self.hold_steps
 
 
+class PlacementEpisodeTracker:
+    """Track grasp, release, settle window, and placement success across one episode."""
+
+    def __init__(
+        self,
+        grasp: GraspDetector,
+        initial_conditions: dict[str, bool | float],
+        *,
+        max_steps: int,
+        settle_steps: int = 40,
+        stable_steps: int = 20,
+        grasp_hold_steps: int = 3,
+        verbose: bool = True,
+    ) -> None:
+        """Initialize episode tracking from state 0 (after reset/settling)."""
+        if not 0 < stable_steps <= settle_steps:
+            raise ValueError("need 0 < stable_steps <= settle_steps")
+        self.grasp = grasp
+        self.max_steps = max_steps
+        self.settle_steps = settle_steps
+        self.stable_steps = stable_steps
+        self.grasp_hold_steps = grasp_hold_steps
+        self.verbose = verbose
+
+        self.step = 0
+        self.end_step = max_steps
+        self.grasped = False
+        self.first_grasp_step: int | None = None
+        self.release_step: int | None = None
+        self.release_streak = 0
+        self.conditions: list[dict[str, bool | float]] = [initial_conditions]
+
+    def observe_grasp(self) -> bool:
+        """Update grasp status on the current simulator state before taking the next action."""
+        self.grasped = self.grasp.update()
+        if self.grasped and self.first_grasp_step is None:
+            self.first_grasp_step = self.step + 1
+            if self.verbose:
+                print(
+                    f"  held from step {self.first_grasp_step}: stability guidance on"
+                )
+        return self.grasped
+
+    def record_step(self, place_conditions: dict[str, bool | float]) -> bool:
+        """Advance step counter with the post-step ``place_conditions``; return whether done."""
+        self.step += 1
+        self.conditions.append(place_conditions)
+        if self.first_grasp_step is not None and self.release_step is None:
+            self.release_streak = (
+                self.release_streak + 1 if place_conditions["released"] else 0
+            )
+            if self.release_streak >= self.grasp_hold_steps:
+                self.release_step = self.step - self.grasp_hold_steps + 1
+                self.end_step = self.release_step + self.settle_steps
+                if self.verbose:
+                    print(
+                        f"  released at step {self.release_step}: running {self.settle_steps} more steps"
+                    )
+        return self.done
+
+    @property
+    def done(self) -> bool:
+        """Whether the episode has reached ``end_step``."""
+        return self.step >= self.end_step
+
+    @property
+    def settled_after_release(self) -> bool:
+        """Whether the episode completed the full settle window after release."""
+        return (
+            self.release_step is not None
+            and self.step >= self.release_step + self.settle_steps
+        )
+
+    def evaluate(self) -> tuple[bool, dict[str, Any]]:
+        """Compute final placement success and summary tilt/window metrics."""
+
+        def tilt_at(state: int | None) -> float | None:
+            return None if state is None else float(self.conditions[state]["tilt_deg"])
+
+        window = None
+        success = False
+        if self.settled_after_release and self.release_step is not None:
+            last = self.release_step + self.settle_steps
+            window = [last - self.stable_steps, last]
+            success = all(
+                PlaceChecker.placed(self.conditions[i])
+                for i in range(window[0], last + 1)
+            )
+        extra: dict[str, Any] = {
+            "release_step": self.release_step,
+            "success_window": window,
+            "tilt_at_release_deg": tilt_at(self.release_step),
+            "final_tilt_deg": tilt_at(
+                None
+                if self.release_step is None
+                else self.release_step + self.settle_steps
+            ),
+            "end_tilt_deg": tilt_at(self.step),
+        }
+        return success, extra
+
+
 def run_episode(
     env: CustomLiberoEnv,
     policy: CustomPI05Policy,
@@ -568,6 +671,8 @@ def run_episode(
     stable_steps: int = 20,
     control_freq: float = 20.0,
     traj_meta: dict[str, Any] | None = None,
+    dsrl_agent: Any = None,
+    dsrl_deterministic: bool = True,
 ) -> tuple[bool, int, int | None, list[np.ndarray], dict[str, Any], dict[str, Any]]:
     """Roll out one episode.
 
@@ -611,7 +716,24 @@ def run_episode(
     grasp = GraspDetector(
         env, policy.obj_body_id, policy.finger_ids, grasp_min_force, grasp_hold_steps
     )
-    first_grasp_step = None
+    tracker = PlacementEpisodeTracker(
+        grasp,
+        env.place_checker.conditions(env.sim_env),
+        max_steps=max_steps,
+        settle_steps=settle_steps,
+        stable_steps=stable_steps,
+        grasp_hold_steps=grasp_hold_steps,
+        verbose=True,
+    )
+    tracker.observe_grasp()
+
+    goal_center = None
+    if dsrl_agent is not None:
+        from policy.dsrl.env_wrapper import build_privileged_state, compute_goal_center
+
+        goal_center = compute_goal_center(
+            env.sim_env, env.place_checker.criteria.surface
+        )
 
     # make a function that does the same thing as the postprocessor
     # so our actions are in cartesian space
@@ -621,37 +743,20 @@ def run_episode(
     if traj_path is not None:
         recorder = TrajectoryRecorder(env, policy, unnorm, control_freq)
         recorder.record_state(0)
-    release_step = None
-    release_streak = 0
-    # place conditions per state (index 0: after reset)
-    conditions = [env.place_checker.conditions(env.sim_env)]
 
     frames = [env.render()]
-    step = 0
-    end_step = max_steps
-    while step < end_step:
-        step += 1
-        grasped = grasp.update()
-        if grasped and first_grasp_step is None:
-            first_grasp_step = step
-            print(f"  held from step {step}: stability guidance on")
+    while not tracker.done:
+        grasped = tracker.grasped
         # Same conversion as LocalVectorEnv + rollout(): canonical keys, batch of 1, tensors.
         batch = canonical_observation(observation)
         batch = prepare_canonical_observation(
             {key: value[None] for key, value in batch.items()}
         )
         batch["task"] = [instruction]
-        batch = preprocessor(env_preprocessor(batch))
+        env_batch = env_preprocessor(batch)
+        batch = preprocessor(env_batch)
 
         if grasped:
-            # Example: EE Orientation Guidance
-            # R_target = Rot.from_euler("xyz", [150, 0, 0], degrees=True).as_matrix()
-            # R_cur = read_eef_rot(env.sim_env)
-            # policy.set_guidance(Guidance(
-            #     cost_fn=make_orientation_cost(unnorm, R_cur, R_target, policy.config.n_action_steps),
-            #     scale=guidance_scale,
-            # ))
-
             # Object Stability Guidance
             R_cur = read_obj_rot(env.sim_env, policy.obj_body_id)
             policy.set_guidance(
@@ -668,7 +773,38 @@ def run_episode(
         else:
             policy.set_guidance(None)
 
-        new_chunk = recorder is not None and len(policy._action_queue) == 0
+        starting_chunk = len(policy._action_queue) == 0
+        noise = None
+        if dsrl_agent is not None and starting_chunk:
+            dsrl_cfg = dsrl_agent.config
+            if dsrl_cfg.env.steer_mode == "all" or grasped:
+                proprio = env_batch["observation.state"][0].detach().cpu().numpy()
+                obs_vec = build_privileged_state(
+                    env,
+                    policy.obj_body_id,
+                    goal_center,
+                    proprio,
+                    tracker.conditions[-1],
+                    grasped,
+                )
+                w_unit = dsrl_agent.select_action(
+                    obs_vec, deterministic=dsrl_deterministic
+                )
+                w_tensor = torch.as_tensor(
+                    w_unit * dsrl_cfg.env.action_magnitude,
+                    dtype=torch.float32,
+                    device=policy.config.device,
+                ).unsqueeze(0)
+                noise = expand_latent_noise(
+                    w_tensor,
+                    chunk_size=dsrl_cfg.env.chunk_size,
+                    max_action_dim=dsrl_cfg.env.max_action_dim,
+                    action_dim=dsrl_cfg.env.action_dim,
+                    n_action_steps=dsrl_cfg.env.n_action_steps,
+                    mode=dsrl_cfg.env.noise_mode,
+                )
+
+        new_chunk = recorder is not None and starting_chunk
         if new_chunk:
             policy.model.denoise_log = []
             if torch.cuda.is_available():
@@ -676,14 +812,14 @@ def run_episode(
             start = time.perf_counter()
         with torch.no_grad():
             action = transition_to_policy_action(
-                policy_output_to_transition(policy.select_action(batch))
+                policy_output_to_transition(policy.select_action(batch, noise=noise))
             )
         if new_chunk:
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
             latency_ms = (time.perf_counter() - start) * 1e3
             recorder.record_call(
-                step,
+                tracker.step + 1,
                 latency_ms,
                 grasped and guidance_scale != 0.0,
                 policy.model.denoise_log,
@@ -694,41 +830,14 @@ def run_episode(
 
         observation, _, _, _, info = env.step(action_np)
         frames.append(env.render())
-        conditions.append(info["place_conditions"])
+        tracker.record_step(info["place_conditions"])
         if recorder is not None:
             recorder.record_action(action_np, grasped)
-            recorder.record_state(step, info["place_conditions"])
-        if first_grasp_step is not None and release_step is None:
-            release_streak = (
-                release_streak + 1 if info["place_conditions"]["released"] else 0
-            )
-            if release_streak >= grasp_hold_steps:
-                release_step = step - grasp_hold_steps + 1
-                end_step = release_step + settle_steps
-                print(
-                    f"  released at step {release_step}: running {settle_steps} more steps"
-                )
+            recorder.record_state(tracker.step, info["place_conditions"])
+        if not tracker.done:
+            tracker.observe_grasp()
 
-    def tilt_at(state: int | None) -> float | None:
-        return None if state is None else float(conditions[state]["tilt_deg"])
-
-    window = None
-    success = False
-    if release_step is not None and step >= release_step + settle_steps:
-        last = release_step + settle_steps
-        window = [last - stable_steps, last]
-        success = all(
-            PlaceChecker.placed(conditions[i]) for i in range(window[0], last + 1)
-        )
-    extra: dict[str, Any] = {
-        "release_step": release_step,
-        "success_window": window,
-        "tilt_at_release_deg": tilt_at(release_step),
-        "final_tilt_deg": tilt_at(
-            None if release_step is None else release_step + settle_steps
-        ),
-        "end_tilt_deg": tilt_at(step),
-    }
+    success, extra = tracker.evaluate()
     if recorder is not None:
         recorder.save(
             traj_path,
@@ -747,14 +856,14 @@ def run_episode(
                 "settle_steps": settle_steps,
                 "stable_steps": stable_steps,
                 "max_face_angle_deg": env.place_checker.criteria.max_face_angle_deg,
-                "steps": step,
-                "grasp_step": first_grasp_step,
+                "steps": tracker.step,
+                "grasp_step": tracker.first_grasp_step,
                 "success": success,
                 **extra,
             },
         )
         print(f"  trajectory saved to {traj_path}")
-    return success, step, first_grasp_step, frames, info, extra
+    return success, tracker.step, tracker.first_grasp_step, frames, info, extra
 
 
 def run_task(
@@ -765,6 +874,7 @@ def run_task(
     processors: tuple[Any, Any],
     args: argparse.Namespace,
     out_dir: Path,
+    dsrl_agent: Any = None,
 ) -> TaskSummary:
     """Run every episode of one task and write its videos, ``task.bddl`` and ``summary.json``."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -830,6 +940,8 @@ def run_task(
                         "tasks_file": str(args.tasks_file),
                         "checkpoint": args.checkpoint,
                     },
+                    dsrl_agent=dsrl_agent,
+                    dsrl_deterministic=not getattr(args, "dsrl_stochastic", False),
                 )
                 video = None
                 if not args.no_video:
@@ -933,6 +1045,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="success: the object must stay placed (on the surface, released, at rest, on a "
         "stable face) over the last this-many seconds of --settle-seconds",
     )
+    parser.add_argument(
+        "--dsrl-checkpoint",
+        type=Path,
+        default=None,
+        help="optional DSRL-SAC checkpoint (.pt) to steer pi0.5's initial noise",
+    )
+    parser.add_argument(
+        "--dsrl-stochastic",
+        action="store_true",
+        help="sample stochastic DSRL actions instead of deterministic mean",
+    )
     parser.add_argument("--out", type=Path, default=Path("outputs/libero"))
     return parser
 
@@ -958,6 +1081,12 @@ def main() -> None:
     policy, preprocessor, postprocessor = load_policy(
         args.checkpoint, args.n_action_steps, args.device
     )
+    dsrl_agent = None
+    if args.dsrl_checkpoint is not None:
+        from policy.dsrl.sac import DSRLSACAgent
+
+        dsrl_agent = DSRLSACAgent.load(args.dsrl_checkpoint, device=args.device)
+        print(f"Loaded DSRL checkpoint from {args.dsrl_checkpoint}")
 
     results = {}
     for name in names:
@@ -970,6 +1099,7 @@ def main() -> None:
             (preprocessor, postprocessor),
             args,
             run_dir / name,
+            dsrl_agent=dsrl_agent,
         )
         results[name] = {
             "success_rate": summary.success_rate,
