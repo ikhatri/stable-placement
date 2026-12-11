@@ -19,3 +19,6 @@ wheels/
 
 # Rollout videos / eval logs
 outputs/
+
+# saved figures
+figures/*.pdf
